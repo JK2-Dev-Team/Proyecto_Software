@@ -3,7 +3,12 @@ module.exports = (inv) => ({
     try { res.status(201).json(await inv.crearInsumo(req.body)); } catch (e) { next(e); }
   },
   listarInsumos: async (req, res, next) => {
-    try { res.json(await inv.listarInsumos({ bajoStock: req.query.bajoStock === 'true' })); } catch (e) { next(e); }
+    try {
+      res.json(await inv.listarInsumos({ bajoStock: req.query.bajoStock === 'true', incluirInactivos: req.query.incluirInactivos === 'true' }));
+    } catch (e) { next(e); }
+  },
+  actualizarInsumo: async (req, res, next) => {
+    try { res.json(await inv.actualizarInsumo(req.params.id, req.body)); } catch (e) { next(e); }
   },
   registrarMovimiento: async (req, res, next) => {
     try {

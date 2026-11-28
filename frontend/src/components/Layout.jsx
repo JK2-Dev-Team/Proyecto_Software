@@ -9,6 +9,7 @@ const ENLACES = [
   { a: '/inventario', texto: 'Inventario', conAlertas: true },
   { a: '/clientes', texto: 'Clientes' },
   { a: '/reportes', texto: 'Reportes' },
+  { a: '/procedimientos', texto: 'Procedimientos', soloAdmin: true },
   { a: '/usuarios', texto: 'Usuarios', soloAdmin: true },
 ];
 

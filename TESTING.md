@@ -5,12 +5,12 @@ Suite de pruebas organizada por los niveles de la pirámide del testing: unitari
 | Nivel | Carpeta | Herramientas | Pruebas | Tiempo aprox. |
 | --- | --- | --- | --- | --- |
 | 1. Unitarias (con mocks) | `backend/tests/unit/` | Jest + `jest.fn()` / `jest.mock()` | 127 | 1,5 s |
-| 2. Integración (API + base de datos real) | `backend/tests/integration/` | Jest + Supertest + PostgreSQL desechable (`embedded-postgres`) | 34 | 2–5 s |
-| 3. Funcionales (requisitos, caja negra) | `frontend/e2e/funcionales.spec.js` | Playwright + Chromium | 5 | 5 s |
+| 2. Integración (API + base de datos real) | `backend/tests/integration/` | Jest + Supertest + PostgreSQL desechable (`embedded-postgres`) | 49 | 3–6 s |
+| 3. Funcionales (requisitos, caja negra) | `frontend/e2e/funcionales.spec.js` y `mejoras.spec.js` | Playwright + Chromium | 10 | 9 s |
 | 4. E2E (flujo completo) | `frontend/e2e/flujo-completo.spec.js` | Playwright + Chromium | 1 | 2 s |
-| **Total** | | | **167** | |
+| **Total** | | | **187** | |
 
-**Cobertura total del backend: 95,4 % de líneas y 93,6 % de sentencias** (umbral obligatorio configurado: 60 %). Se mide sobre todo `backend/src/` excepto `server.js`, que solo arranca el servidor.
+**Cobertura total del backend: 95,8 % de líneas y 93,4 % de sentencias** (umbral obligatorio configurado: 60 %). Se mide sobre todo `backend/src/` excepto `server.js`, que solo arranca el servidor.
 
 ## 1. Instalar
 
@@ -68,6 +68,7 @@ No simulan nada del proyecto: petición HTTP real → rutas → servicios → pa
 | Archivo | Qué protege |
 | --- | --- |
 | `ordenesInventario.int.test.js` | El flujo central: crear una orden, avanzarla a modelado, verificar en la base el stock descontado, los movimientos, la alerta (en el mínimo exacto sí, un gramo por encima no), la reversión completa por stock insuficiente y el historial de estados |
+| `procedimientos.int.test.js` | Procedimientos y recetas: la receta guardada por la API es la que usa el descuento de la orden; reemplazo completo de la receta, validaciones (cantidad 0, modo inválido, insumo repetido o desactivado) sin dejar cambios a medias; edición de insumos (el mínimo abre o cierra la alerta; no se puede desactivar un insumo que está en una receta) |
 | `apiGeneral.int.test.js` | Inicio de sesión con bcrypt y JWT reales, clientes, citas (duplicados y estados), usuarios (correo único, desactivación, restablecer contraseña) y reportes con la zona horaria de Bogotá |
 
 **Una sola base de pruebas, en serie:** los dos archivos de integración comparten la misma base y la vacían antes de cada prueba. Por eso los comandos usan `--runInBand` (un archivo a la vez); si corrieran en paralelo, uno borraría los datos del otro.
@@ -85,6 +86,11 @@ Playwright abre Chromium y usa la aplicación como el personal del laboratorio. 
 | RF-03 Clientes | Un cliente registrado aparece en el listado con su tipo |
 | RF-04 Órdenes | El formulario no deja crear una orden sin elegir cliente |
 | RF-05 Roles | La recepcionista no ve la gestión de usuarios; el administrador sí |
+| RF-06 Recetas | El administrador define la receta de un procedimiento desde la pantalla |
+| RF-07 Recetas | No deja guardar una cantidad en cero |
+| RF-08 Clientes | Se corrige el teléfono de un cliente desde la pantalla |
+| RF-09 Inventario | Subir el mínimo por encima del stock marca el insumo como stock bajo |
+| RF-10 Roles | La recepcionista no ve la pantalla de procedimientos |
 | E2E flujo completo | Iniciar sesión → registrar cliente → crear orden de Corona → pasar a modelado → el yeso baja de 450 a 400 g, aparece "Stock bajo" y el contador de alertas → los reportes muestran la orden y el consumo |
 
 ## 4. Prueba de fuego (detección de defectos)

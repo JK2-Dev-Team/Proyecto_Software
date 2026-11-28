@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
 
 // Usa <dialog> nativo: atrapa el foco y cierra con Escape sin código extra.
-export default function Modal({ abierto, titulo, onCerrar, children }) {
+// `ancho`: para formularios con varias columnas (por ejemplo, la receta de insumos).
+export default function Modal({ abierto, titulo, onCerrar, ancho = false, children }) {
   const ref = useRef(null);
 
   useEffect(() => {
@@ -14,7 +15,7 @@ export default function Modal({ abierto, titulo, onCerrar, children }) {
   return (
     <dialog
       ref={ref}
-      className="modal"
+      className={ancho ? 'modal modal-ancho' : 'modal'}
       aria-label={titulo}
       onClose={onCerrar}
       onClick={(e) => e.target === ref.current && onCerrar()}
