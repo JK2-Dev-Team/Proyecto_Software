@@ -1,0 +1,2 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+POST,/api/auth/login,CatchResponseError('Login falló: HTTP 500'),98,2026-12-04T01:48:15Z,2026-12-04T01:48:30Z

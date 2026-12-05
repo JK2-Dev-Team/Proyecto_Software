@@ -12,6 +12,14 @@ function authenticate(req, res, next) {
   try {
     const payload = jwt.verify(header.slice(7), config.jwtSecret);
     req.user = { id: payload.id, rol: payload.rol, nombre: payload.nombre };
+
+    // Denegado por defecto: una cuenta de cliente solo puede usar el portal y su propia sesión.
+    // Así ninguna ruta del personal queda abierta a clientes por olvido.
+    const ruta = req.originalUrl.split('?')[0];
+    const permitidaCliente = ruta.startsWith('/api/portal/') || ruta === '/api/auth/me' || ruta === '/api/auth/password';
+    if (payload.rol === 'cliente' && !permitidaCliente) {
+      return next(new AppError('Esta sección es solo para el personal del laboratorio', 403));
+    }
     return next();
   } catch (err) {
     return next(new AppError('Token inválido o expirado', 401));

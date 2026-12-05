@@ -4,6 +4,8 @@ const datos = (r) => r.data;
 
 export const authService = {
   login: (email, password) => api.post('/auth/login', { email, password }).then(datos),
+  registro: (d) => api.post('/auth/registro', d).then(datos),
+  cambiarPassword: (actual, nueva) => api.put('/auth/password', { actual, nueva }).then(datos),
 };
 
 export const clientesService = {
@@ -52,4 +54,23 @@ export const usuariosService = {
   crear: (d) => api.post('/usuarios', d).then(datos),
   actualizar: (id, d) => api.patch(`/usuarios/${id}`, d).then(datos),
   restablecerPassword: (id, password) => api.put(`/usuarios/${id}/password`, { password }).then(datos),
+};
+
+export const solicitudesService = {
+  listar: (params) => api.get('/solicitudes', { params }).then(datos),
+  pendientes: () => api.get('/solicitudes/pendientes').then(datos),
+  aceptar: (id) => api.post(`/solicitudes/${id}/aceptar`).then(datos),
+  rechazar: (id, motivo) => api.post(`/solicitudes/${id}/rechazar`, { motivo }).then(datos),
+};
+
+// Portal de clientes: todo lo que devuelve es solo del cliente que inició sesión.
+export const portalService = {
+  perfil: () => api.get('/portal/perfil').then(datos),
+  citas: () => api.get('/portal/citas').then(datos),
+  solicitarCita: (d) => api.post('/portal/citas', d).then(datos),
+  cancelarCita: (id) => api.patch(`/portal/citas/${id}/cancelar`).then(datos),
+  ordenes: () => api.get('/portal/ordenes').then(datos),
+  procedimientos: () => api.get('/portal/procedimientos').then(datos),
+  solicitudes: () => api.get('/portal/solicitudes').then(datos),
+  solicitarTrabajo: (d) => api.post('/portal/solicitudes', d).then(datos),
 };

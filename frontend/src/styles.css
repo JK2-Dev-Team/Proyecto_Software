@@ -74,6 +74,7 @@ textarea { resize: vertical; }
 /* Avisos y vacíos */
 .aviso { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; border-left: 4px solid; }
 .aviso.error { background: var(--error-fondo); border-color: var(--error); }
+.aviso.exito { background: #e6f3ec; border-color: var(--ok); }
 .aviso.alerta { background: var(--ambar-fondo); border-color: var(--ambar); }
 .vacio-bloque { border: 1px dashed var(--tinta-suave); border-radius: 8px; padding: 32px; text-align: center; color: var(--tinta-suave); }
 .vacio-bloque h3 { margin-top: 0; color: var(--tinta); }
@@ -130,12 +131,31 @@ td.acciones .boton + .boton { margin-left: 6px; }
 .historial { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
 .historial li { display: flex; justify-content: space-between; gap: 12px; border-left: 3px solid var(--tinta); padding-left: 10px; }
 
-/* Login */
-.login { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
-.login-tarjeta { width: min(400px, 100%); background: var(--porcelana); border: 1px solid var(--linea); border-radius: 10px; padding: 32px; display: flex; flex-direction: column; gap: 4px; }
-.login-tarjeta h1 { font-size: 1.5rem; }
-.login-tarjeta .suave { margin: 6px 0 18px; }
-.login-tarjeta .boton { margin-top: 6px; }
+/* Login: presentación del laboratorio + tarjeta con pestañas Iniciar sesión / Crear cuenta */
+.login { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; }
+.login-marco { width: min(920px, 100%); display: grid; grid-template-columns: 1fr minmax(0, 420px); background: var(--porcelana); border: 1px solid var(--linea); border-radius: 14px; overflow: hidden; box-shadow: 0 18px 40px -24px rgba(22, 50, 59, 0.45); }
+.login-presentacion { background: var(--tinta); color: var(--porcelana); padding: 40px 36px; display: flex; flex-direction: column; justify-content: center; gap: 18px; position: relative; overflow: hidden; }
+.login-presentacion::after { content: ''; position: absolute; width: 260px; height: 260px; border-radius: 50%; right: -90px; bottom: -110px; background: var(--acrilico); opacity: 0.35; }
+.login-sello { font-size: 0.8rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: #9fd0e6; }
+.login-presentacion h2 { font-size: 1.7rem; line-height: 1.2; font-weight: 700; }
+.login-presentacion ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; color: #d6e2e6; position: relative; z-index: 1; }
+.login-tarjeta { padding: 36px 32px; display: flex; flex-direction: column; gap: 4px; }
+.login-tarjeta h1 { font-size: 1.45rem; }
+.login-tarjeta .suave { margin: 4px 0 16px; }
+.login-tarjeta .boton.bloque { width: 100%; margin-top: 6px; padding: 11px 16px; }
+.login-pestanas { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--yeso); border-radius: 8px; padding: 4px; margin: 18px 0 14px; }
+.login-pestanas button { border: 0; background: transparent; border-radius: 6px; padding: 8px 10px; font: 600 0.92rem var(--fuente); color: var(--tinta-suave); cursor: pointer; }
+.login-pestanas button.activa { background: #fff; color: var(--tinta); box-shadow: 0 1px 3px rgba(22, 50, 59, 0.18); }
+.login-fila { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.login-cambio { margin-top: 16px; text-align: center; font-size: 0.92rem; color: var(--tinta-suave); }
+.enlace { border: 0; background: none; padding: 0; font: inherit; color: var(--acrilico); font-weight: 600; text-decoration: underline; cursor: pointer; }
+.enlace:hover { color: var(--acrilico-osc); }
+@media (max-width: 760px) {
+  .login-marco { grid-template-columns: 1fr; }
+  .login-presentacion { display: none; }
+  .login-tarjeta { padding: 28px 20px; }
+}
+@media (max-width: 400px) { .login-fila { grid-template-columns: 1fr; gap: 0; } }
 
 /* Móvil: la barra lateral pasa arriba */
 @media (max-width: 800px) {
@@ -193,6 +213,26 @@ tr.usuario-inactivo td.acciones { color: inherit; }
 .receta-linea .quitar { margin-bottom: 18px; }
 @media (max-width: 700px) {
   .receta-linea { grid-template-columns: 1fr 1fr; }
+}
+
+/* ---------- Portal de clientes y cuenta ---------- */
+.enlace-cuenta { color: #d6e2e6; font-size: 0.85rem; margin: -4px 0 10px; }
+.tarjeta-formulario { background: var(--porcelana); border: 1px solid var(--linea); border-radius: 10px; padding: 20px 22px; max-width: 460px; }
+.tarjeta-formulario h2 { margin: 0 0 14px; font-size: 1.15rem; }
+.bloque-portal { margin-bottom: 28px; }
+.bloque-portal > h2 { font-size: 1.15rem; margin: 0 0 10px; }
+.trabajos { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; }
+.trabajo { background: var(--porcelana); border: 1px solid var(--linea); border-radius: 10px; padding: 16px 18px; }
+.trabajo-cabeza { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.trabajo-cabeza h3 { margin: 0; font-size: 1.05rem; }
+.trabajo p { margin: 6px 0 0; }
+.etapas { list-style: none; display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; padding: 0; margin: 14px 0 8px; counter-reset: etapa; }
+.etapas li { counter-increment: etapa; font-size: 0.82rem; color: var(--tinta-suave); border-top: 5px solid var(--linea); padding-top: 6px; }
+.etapas li::before { content: counter(etapa) '. '; }
+.etapas li.hecha { border-top-color: var(--ok); color: var(--tinta); }
+.etapas li.actual { border-top-color: var(--acrilico); color: var(--tinta); font-weight: 700; }
+@media (max-width: 700px) {
+  .etapas { grid-template-columns: repeat(3, 1fr); }
 }
 
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }

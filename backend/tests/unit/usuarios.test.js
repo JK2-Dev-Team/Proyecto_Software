@@ -42,7 +42,7 @@ describe('crear', () => {
     expect(params[1]).toBe('laura@x.com');
     expect(params[2]).not.toBe('ClaveSegura1');
     expect(await bcrypt.compare('ClaveSegura1', params[2])).toBe(true);
-    expect(sql).toMatch(/RETURNING id, nombre, email, rol, activo, created_at/);
+    expect(sql).toMatch(/RETURNING id, nombre, email, rol, activo, cliente_id, created_at/);
     expect(r).not.toHaveProperty('password_hash');
   });
 

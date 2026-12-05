@@ -5,12 +5,14 @@ const { StockSubject, AlertaStockBajoObserver } = require('../patterns/stockSubj
 const { createInventarioService } = require('../services/inventarioService');
 const { createOrdenService } = require('../services/ordenService');
 const { createProcedimientoService } = require('../services/procedimientoService');
+const { createSolicitudService } = require('../services/solicitudService');
 
 const subject = new StockSubject();
 subject.subscribe(new AlertaStockBajoObserver(db));
 
 const inventario = createInventarioService({ db, subject });
 const ordenes = createOrdenService({ db, inventario, subject });
+const solicitudes = createSolicitudService({ db, ordenes });
 const oc = require('../controllers/ordenController')(ordenes);
 const ic = require('../controllers/inventarioController')(inventario);
 const pc = require('../controllers/procedimientoController')(createProcedimientoService({ db }));
@@ -37,3 +39,6 @@ router.put('/inventario/:id', authenticate, authorize('admin'), ic.actualizarIns
 router.post('/inventario/:id/movimientos', authenticate, ic.registrarMovimiento);
 
 module.exports = router;
+// El portal usa los mismos servicios (las mismas instancias, con el mismo Observer de stock).
+module.exports.ordenes = ordenes;
+module.exports.solicitudes = solicitudes;

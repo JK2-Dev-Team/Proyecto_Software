@@ -2,9 +2,9 @@ const bcrypt = require('bcryptjs');
 const { AppError } = require('../utils/errors');
 const { parseId, textoRequerido, emailValido } = require('../utils/validators');
 
-const ROLES = ['admin', 'recepcionista'];
+const ROLES = ['admin', 'recepcionista', 'cliente'];
 // Nunca se selecciona password_hash: la contraseña no sale de la base de datos por ninguna ruta.
-const COLUMNAS = 'id, nombre, email, rol, activo, created_at';
+const COLUMNAS = 'id, nombre, email, rol, activo, cliente_id, created_at';
 
 function validarPassword(password) {
   if (typeof password !== 'string' || password.length < 8) {
@@ -27,7 +27,11 @@ function validarRol(rol) {
 // `rondas` es el costo de bcrypt: 10 en producción; las pruebas usan un valor bajo para ir rápido.
 function createUsuarioService({ db, rondas = 10 }) {
   async function listar() {
-    const { rows } = await db.query(`SELECT ${COLUMNAS} FROM usuarios ORDER BY activo DESC, nombre`);
+    const { rows } = await db.query(
+      `SELECT u.id, u.nombre, u.email, u.rol, u.activo, u.cliente_id, u.created_at, c.nombre AS cliente
+       FROM usuarios u LEFT JOIN clientes c ON c.id = u.cliente_id
+       ORDER BY u.activo DESC, u.nombre`
+    );
     return rows;
   }
 
@@ -36,15 +40,24 @@ function createUsuarioService({ db, rondas = 10 }) {
     const email = emailValido(datos.email);
     const password = validarPassword(datos.password);
     const rol = validarRol(datos.rol);
+    // Una cuenta de cliente queda enlazada a su registro de cliente (para ver solo SUS citas y trabajos).
+    const clienteId = rol === 'cliente' ? parseId(datos.cliente_id, 'cliente_id') : null;
 
     const hash = await bcrypt.hash(password, rondas);
-    // Un correo repetido lo convierte el manejador de errores en un 409 (código 23505 de PostgreSQL).
-    const { rows } = await db.query(
-      `INSERT INTO usuarios (nombre, email, password_hash, rol)
-       VALUES ($1, $2, $3, $4) RETURNING ${COLUMNAS}`,
-      [nombre, email, hash, rol]
-    );
-    return rows[0];
+    try {
+      const { rows } = await db.query(
+        `INSERT INTO usuarios (nombre, email, password_hash, rol, cliente_id)
+         VALUES ($1, $2, $3, $4, $5) RETURNING ${COLUMNAS}`,
+        [nombre, email, hash, rol, clienteId]
+      );
+      return rows[0];
+    } catch (err) {
+      if (err.code === '23505' && err.constraint === 'ux_usuarios_cliente') {
+        throw new AppError(409, 'Ese cliente ya tiene una cuenta en el portal');
+      }
+      if (err.code === '23503') throw new AppError(400, 'El cliente elegido no existe');
+      throw err; // un correo repetido lo convierte el manejador de errores en 409
+    }
   }
 
   async function haySuplente(id) {
@@ -75,6 +88,11 @@ function createUsuarioService({ db, rondas = 10 }) {
     if (!actual) throw new AppError(404, 'Usuario no encontrado');
 
     const nuevo = { ...actual, ...cambios };
+
+    // El rol de una cuenta de cliente no se cambia (ni se convierte personal en cliente): se crea otra cuenta.
+    if ((actual.rol === 'cliente') !== (nuevo.rol === 'cliente')) {
+      throw new AppError(409, 'Una cuenta de cliente no puede pasar a ser del personal, ni al revés');
+    }
 
     // Protección 1: nadie puede quitarse a sí mismo el acceso.
     if (id === Number(actorId)) {

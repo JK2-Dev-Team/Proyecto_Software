@@ -27,18 +27,28 @@ export function AuthProvider({ children }) {
     return () => window.removeEventListener('auth:expired', salir);
   }, [salir]);
 
-  const entrar = useCallback(async (email, password) => {
-    const { token, usuario: datos } = await authService.login(email, password);
+  const guardarSesion = useCallback(({ token, usuario: datos }) => {
     tokenStore.set(token);
     localStorage.setItem(USER_KEY, JSON.stringify(datos));
     setUsuario(datos);
   }, []);
 
+  const entrar = useCallback(
+    async (email, password) => guardarSesion(await authService.login(email, password)),
+    [guardarSesion]
+  );
+
+  // Crear cuenta de cliente desde el inicio: la API devuelve la sesión ya iniciada.
+  const registrarse = useCallback(
+    async (datosRegistro) => guardarSesion(await authService.registro(datosRegistro)),
+    [guardarSesion]
+  );
+
   const valor = useMemo(
-    () => ({ usuario, entrar, salir, esAdmin: usuario?.rol === 'admin' }),
-    [usuario, entrar, salir]
+    () => ({ usuario, entrar, registrarse, salir, esAdmin: usuario?.rol === 'admin' }),
+    [usuario, entrar, registrarse, salir]
   );
   return <Ctx.Provider value={valor}>{children}</Ctx.Provider>;
 }
 
-export const useAuth = () => useContext(Ctx);
+export const useAuth = () => useContext(Ctx);

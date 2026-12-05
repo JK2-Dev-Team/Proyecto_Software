@@ -5,12 +5,12 @@ Suite de pruebas organizada por los niveles de la pirámide del testing: unitari
 | Nivel | Carpeta | Herramientas | Pruebas | Tiempo aprox. |
 | --- | --- | --- | --- | --- |
 | 1. Unitarias (con mocks) | `backend/tests/unit/` | Jest + `jest.fn()` / `jest.mock()` | 127 | 1,5 s |
-| 2. Integración (API + base de datos real) | `backend/tests/integration/` | Jest + Supertest + PostgreSQL desechable (`embedded-postgres`) | 49 | 3–6 s |
-| 3. Funcionales (requisitos, caja negra) | `frontend/e2e/funcionales.spec.js` y `mejoras.spec.js` | Playwright + Chromium | 10 | 9 s |
-| 4. E2E (flujo completo) | `frontend/e2e/flujo-completo.spec.js` | Playwright + Chromium | 1 | 2 s |
-| **Total** | | | **187** | |
+| 2. Integración (API + base de datos real) | `backend/tests/integration/` | Jest + Supertest + PostgreSQL desechable (`embedded-postgres`) | 72 | 4–8 s |
+| 3. Funcionales (requisitos, caja negra) | `frontend/e2e/funcionales.spec.js`, `mejoras.spec.js` y `portal.spec.js` | Playwright + Chromium | 12 | 10 s |
+| 4. E2E (flujos completos) | `frontend/e2e/flujo-completo.spec.js` y `portal.spec.js` | Playwright + Chromium | 2 | 5 s |
+| **Total** | | | **213** | |
 
-**Cobertura total del backend: 95,8 % de líneas y 93,4 % de sentencias** (umbral obligatorio configurado: 60 %). Se mide sobre todo `backend/src/` excepto `server.js`, que solo arranca el servidor.
+**Cobertura total del backend: 94,6 % de líneas y 92,3 % de sentencias** (umbral obligatorio configurado: 60 %). Se mide sobre todo `backend/src/` excepto `server.js`, que solo arranca el servidor.
 
 ## 1. Instalar
 
@@ -69,6 +69,7 @@ No simulan nada del proyecto: petición HTTP real → rutas → servicios → pa
 | --- | --- |
 | `ordenesInventario.int.test.js` | El flujo central: crear una orden, avanzarla a modelado, verificar en la base el stock descontado, los movimientos, la alerta (en el mínimo exacto sí, un gramo por encima no), la reversión completa por stock insuficiente y el historial de estados |
 | `procedimientos.int.test.js` | Procedimientos y recetas: la receta guardada por la API es la que usa el descuento de la orden; reemplazo completo de la receta, validaciones (cantidad 0, modo inválido, insumo repetido o desactivado) sin dejar cambios a medias; edición de insumos (el mínimo abre o cierra la alerta; no se puede desactivar un insumo que está en una receta) |
+| `portal.int.test.js` | Portal de clientes: un cliente no puede usar ninguna ruta del personal (403), ve solo sus citas, trabajos y solicitudes, no puede cancelar la cita de otro aunque cambie el número, y si envía el `cliente_id` de otro la cita queda a su nombre; límite de 5 citas pendientes; solicitud de trabajo aceptada por el personal crea la orden; rechazo con motivo; cuentas de cliente enlazadas; cambio de contraseña propia |
 | `apiGeneral.int.test.js` | Inicio de sesión con bcrypt y JWT reales, clientes, citas (duplicados y estados), usuarios (correo único, desactivación, restablecer contraseña) y reportes con la zona horaria de Bogotá |
 
 **Una sola base de pruebas, en serie:** los dos archivos de integración comparten la misma base y la vacían antes de cada prueba. Por eso los comandos usan `--runInBand` (un archivo a la vez); si corrieran en paralelo, uno borraría los datos del otro.
@@ -91,11 +92,14 @@ Playwright abre Chromium y usa la aplicación como el personal del laboratorio. 
 | RF-08 Clientes | Se corrige el teléfono de un cliente desde la pantalla |
 | RF-09 Inventario | Subir el mínimo por encima del stock marca el insumo como stock bajo |
 | RF-10 Roles | La recepcionista no ve la pantalla de procedimientos |
+| RF-11 Portal | Un cliente que escribe la dirección de una pantalla del laboratorio vuelve a su portal |
+| RF-12 Mi cuenta | La contraseña nueva debe coincidir con su repetición |
+| E2E portal | La clienta pide una cita y un trabajo; el laboratorio acepta el trabajo; la clienta lo ve en «Mis trabajos» en la etapa Recibido |
 | E2E flujo completo | Iniciar sesión → registrar cliente → crear orden de Corona → pasar a modelado → el yeso baja de 450 a 400 g, aparece "Stock bajo" y el contador de alertas → los reportes muestran la orden y el consumo |
 
 ## 4. Prueba de fuego (detección de defectos)
 
-Se rompió a propósito una regla del código, se corrió la suite y se revirtió el cambio. Las 11 reglas probadas pusieron la suite en rojo:
+Se rompió a propósito una regla del código, se corrió la suite y se revirtió el cambio. Las 13 reglas probadas pusieron la suite en rojo:
 
 | Defecto introducido | Archivo | Pruebas en rojo |
 | --- | --- | --- |
@@ -110,6 +114,8 @@ Se rompió a propósito una regla del código, se corrió la suite y se revirti�
 | Permitir citas duplicadas | `services/citas.service.js` | 3 |
 | Permitir quedar sin administrador activo | `services/usuarioService.js` | 3 |
 | Calcular los reportes en UTC en vez de hora de Colombia | `services/reporteService.js` | 2 |
+| Quitar el bloqueo de clientes en las rutas del personal | `middlewares/auth.js` | 6 |
+| Dejar que un cliente cancele la cita de otro | `services/portalService.js` | 1 |
 
 El defecto "descontar insumos en terminado" también pone en rojo la prueba E2E: en el navegador el yeso sigue en 450 g después de pasar a modelado.
 

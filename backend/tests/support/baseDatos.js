@@ -14,12 +14,12 @@ if (!/^postgres:\/\/postgres:postgres@127\.0\.0\.1:\d+\/labdental_test$/.test(ur
 
 const db = require('../../src/db/connection'); // el mismo Singleton que usa la app
 
-const SQL_ESQUEMA = ['../../src/db/schema.sql', '../../src/db/migrations/001_ordenes_inventario.sql']
+const SQL_ESQUEMA = ['../../src/db/schema.sql', '../../src/db/migrations/001_ordenes_inventario.sql', '../../src/db/migrations/002_portal_clientes.sql']
   .map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8'))
   .join('\n');
 
 const TABLAS = [
-  'alertas_stock', 'movimientos_inventario', 'orden_historial_estados', 'ordenes_trabajo',
+  'solicitudes_trabajo', 'alertas_stock', 'movimientos_inventario', 'orden_historial_estados', 'ordenes_trabajo',
   'procedimiento_insumos', 'insumos', 'citas', 'clientes', 'usuarios',
 ];
 
@@ -44,11 +44,11 @@ async function cerrar() {
   await db.getPool().end();
 }
 
-async function crearUsuario({ nombre = 'Admin Prueba', email = 'admin@prueba.co', password = 'Clave12345', rol = 'admin', activo = true } = {}) {
+async function crearUsuario({ nombre = 'Admin Prueba', email = 'admin@prueba.co', password = 'Clave12345', rol = 'admin', activo = true, cliente_id = null } = {}) {
   const hash = await bcrypt.hash(password, 4);
   const { rows } = await db.query(
-    'INSERT INTO usuarios (nombre, email, password_hash, rol, activo) VALUES ($1,$2,$3,$4,$5) RETURNING id, nombre, rol',
-    [nombre, email, hash, rol, activo]
+    'INSERT INTO usuarios (nombre, email, password_hash, rol, activo, cliente_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, nombre, rol',
+    [nombre, email, hash, rol, activo, cliente_id]
   );
   return rows[0];
 }
