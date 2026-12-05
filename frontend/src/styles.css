@@ -74,6 +74,7 @@ textarea { resize: vertical; }
 /* Avisos y vacíos */
 .aviso { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; border-left: 4px solid; }
 .aviso.error { background: var(--error-fondo); border-color: var(--error); }
+.aviso.exito { background: #e6f3ec; border-color: var(--ok); }
 .aviso.alerta { background: var(--ambar-fondo); border-color: var(--ambar); }
 .vacio-bloque { border: 1px dashed var(--tinta-suave); border-radius: 8px; padding: 32px; text-align: center; color: var(--tinta-suave); }
 .vacio-bloque h3 { margin-top: 0; color: var(--tinta); }
@@ -193,6 +194,26 @@ tr.usuario-inactivo td.acciones { color: inherit; }
 .receta-linea .quitar { margin-bottom: 18px; }
 @media (max-width: 700px) {
   .receta-linea { grid-template-columns: 1fr 1fr; }
+}
+
+/* ---------- Portal de clientes y cuenta ---------- */
+.enlace-cuenta { color: #d6e2e6; font-size: 0.85rem; margin: -4px 0 10px; }
+.tarjeta-formulario { background: var(--porcelana); border: 1px solid var(--linea); border-radius: 10px; padding: 20px 22px; max-width: 460px; }
+.tarjeta-formulario h2 { margin: 0 0 14px; font-size: 1.15rem; }
+.bloque-portal { margin-bottom: 28px; }
+.bloque-portal > h2 { font-size: 1.15rem; margin: 0 0 10px; }
+.trabajos { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; }
+.trabajo { background: var(--porcelana); border: 1px solid var(--linea); border-radius: 10px; padding: 16px 18px; }
+.trabajo-cabeza { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.trabajo-cabeza h3 { margin: 0; font-size: 1.05rem; }
+.trabajo p { margin: 6px 0 0; }
+.etapas { list-style: none; display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; padding: 0; margin: 14px 0 8px; counter-reset: etapa; }
+.etapas li { counter-increment: etapa; font-size: 0.82rem; color: var(--tinta-suave); border-top: 5px solid var(--linea); padding-top: 6px; }
+.etapas li::before { content: counter(etapa) '. '; }
+.etapas li.hecha { border-top-color: var(--ok); color: var(--tinta); }
+.etapas li.actual { border-top-color: var(--acrilico); color: var(--tinta); font-weight: 700; }
+@media (max-width: 700px) {
+  .etapas { grid-template-columns: repeat(3, 1fr); }
 }
 
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }

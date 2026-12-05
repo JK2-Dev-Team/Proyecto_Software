@@ -69,4 +69,18 @@ async function obtenerPerfil(id) {
   return rows[0];
 }
 
-module.exports = { login, registrar, obtenerPerfil, ROLES };
+// Cualquier usuario cambia su propia contraseña sabiendo la actual (por ejemplo, la inicial que le dio el laboratorio).
+async function cambiarPassword(id, { actual, nueva } = {}) {
+  if (!actual || !nueva) throw new AppError('Escribe la contraseña actual y la nueva', 400);
+  if (typeof nueva !== 'string' || nueva.length < 8) throw new AppError('La contraseña nueva debe tener al menos 8 caracteres', 400);
+  if (Buffer.byteLength(nueva, 'utf8') > 72) throw new AppError('La contraseña nueva no puede superar 72 caracteres', 400);
+
+  const { rows } = await db.query('SELECT password_hash FROM usuarios WHERE id = $1 AND activo', [id]);
+  if (!rows[0] || !(await bcrypt.compare(String(actual), rows[0].password_hash))) {
+    throw new AppError('La contraseña actual no es correcta', 400);
+  }
+  const hash = await bcrypt.hash(nueva, 10);
+  await db.query('UPDATE usuarios SET password_hash = $1 WHERE id = $2', [hash, id]);
+}
+
+module.exports = { login, registrar, obtenerPerfil, cambiarPassword, ROLES };

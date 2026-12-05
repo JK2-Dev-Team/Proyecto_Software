@@ -9,5 +9,6 @@ router.post('/login', asyncHandler(controller.login));
 router.post('/register', authenticate, authorize('admin'), asyncHandler(controller.registrar));
 
 router.get('/me', authenticate, asyncHandler(controller.perfil));
+router.put('/password', authenticate, asyncHandler(controller.cambiarPassword));
 
 module.exports = router;

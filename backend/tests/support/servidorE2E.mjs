@@ -48,7 +48,7 @@ process.env.PORT = String(PUERTO_API);
 const db = require(path.join(raiz, 'src/db/connection.js'));
 const bcrypt = require('bcryptjs');
 
-const sql = ['src/db/schema.sql', 'src/db/migrations/001_ordenes_inventario.sql']
+const sql = ['src/db/schema.sql', 'src/db/migrations/001_ordenes_inventario.sql', 'src/db/migrations/002_portal_clientes.sql']
   .map((f) => fs.readFileSync(path.join(raiz, f), 'utf8'))
   .join('\n');
 await db.query(sql);
@@ -60,6 +60,12 @@ await db.query(
      ('Admin E2E', 'admin@e2e.co', $1, 'admin'),
      ('Recepción E2E', 'recepcion@e2e.co', $1, 'recepcionista')`,
   [hash]
+);
+// Una clienta con cuenta en el portal
+const clientePortal = await db.query("INSERT INTO clientes (nombre, tipo) VALUES ('Dra. Portal', 'odontologo') RETURNING id");
+await db.query(
+  "INSERT INTO usuarios (nombre, email, password_hash, rol, cliente_id) VALUES ('Dra. Portal', 'portal@e2e.co', $1, 'cliente', $2)",
+  [hash, clientePortal.rows[0].id]
 );
 const ins = await db.query(
   `INSERT INTO insumos (nombre, unidad, stock_actual, stock_minimo) VALUES

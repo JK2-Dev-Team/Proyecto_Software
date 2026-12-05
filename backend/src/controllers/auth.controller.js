@@ -15,4 +15,9 @@ async function perfil(req, res) {
   res.json(usuario);
 }
 
-module.exports = { login, registrar, perfil };
+async function cambiarPassword(req, res) {
+  await authService.cambiarPassword(req.user.id, req.body);
+  res.status(204).end();
+}
+
+module.exports = { login, registrar, perfil, cambiarPassword };
