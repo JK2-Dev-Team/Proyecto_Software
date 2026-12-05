@@ -9,15 +9,20 @@ export const authService = {
 export const clientesService = {
   listar: () => api.get('/clientes').then(datos),
   crear: (d) => api.post('/clientes', d).then(datos),
+  actualizar: (id, d) => api.put(`/clientes/${id}`, d).then(datos),
 };
 
 export const procedimientosService = {
   listar: () => api.get('/procedimientos').then(datos),
+  crear: (d) => api.post('/procedimientos', d).then(datos),
+  actualizar: (id, d) => api.put(`/procedimientos/${id}`, d).then(datos),
+  guardarReceta: (id, receta) => api.put(`/procedimientos/${id}/receta`, { receta }).then(datos),
 };
 
 export const citasService = {
   listar: (params) => api.get('/citas', { params }).then(datos),
   crear: (d) => api.post('/citas', d).then(datos),
+  actualizar: (id, d) => api.put(`/citas/${id}`, d).then(datos),
   cambiarEstado: (id, estado) => api.patch(`/citas/${id}/estado`, { estado }).then(datos),
 };
 
@@ -32,6 +37,7 @@ export const inventarioService = {
   listar: (params) => api.get('/inventario', { params }).then(datos),
   alertas: () => api.get('/inventario/alertas').then(datos),
   crear: (d) => api.post('/inventario', d).then(datos),
+  actualizar: (id, d) => api.put(`/inventario/${id}`, d).then(datos),
   movimiento: (id, d) => api.post(`/inventario/${id}/movimientos`, d).then(datos),
 };
 

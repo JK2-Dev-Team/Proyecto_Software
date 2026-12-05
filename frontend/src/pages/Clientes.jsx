@@ -8,6 +8,7 @@ import { mensajeError } from '../services/api';
 export default function Clientes() {
   const { datos, cargando, error, recargar } = useCarga(() => clientesService.listar());
   const [creando, setCreando] = useState(false);
+  const [editando, setEditando] = useState(null);
 
   return (
     <>
@@ -25,39 +26,51 @@ export default function Clientes() {
       {datos && datos.length > 0 && (
         <div className="tabla-envoltorio">
           <table>
-            <thead><tr><th>Nombre</th><th>Tipo</th><th>Teléfono</th><th>Correo</th></tr></thead>
+            <thead><tr><th>Nombre</th><th>Tipo</th><th>Teléfono</th><th>Correo</th><th><span className="oculto">Acciones</span></th></tr></thead>
             <tbody>
               {datos.map((c) => (
-                <tr key={c.id}><td>{c.nombre}</td><td>{c.tipo === 'odontologo' ? 'Odontólogo' : 'Paciente'}</td><td>{c.telefono || '—'}</td><td>{c.email || '—'}</td></tr>
+                <tr key={c.id}><td>{c.nombre}</td><td>{c.tipo === 'odontologo' ? 'Odontólogo' : 'Paciente'}</td><td>{c.telefono || '—'}</td><td>{c.email || '—'}</td>
+                  <td className="derecha"><button className="boton chico secundario" onClick={() => setEditando(c)}>Editar</button></td>
+                </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      <NuevoCliente abierto={creando} onCerrar={() => setCreando(false)} onListo={async () => { setCreando(false); await recargar(); }} />
+      <FormularioCliente abierto={creando} onCerrar={() => setCreando(false)} onListo={async () => { setCreando(false); await recargar(); }} />
+      <FormularioCliente abierto={Boolean(editando)} cliente={editando} onCerrar={() => setEditando(null)} onListo={async () => { setEditando(null); await recargar(); }} />
     </>
   );
 }
 
-function NuevoCliente({ abierto, onCerrar, onListo }) {
+// Sin `cliente` crea uno nuevo; con `cliente` edita ese.
+function FormularioCliente({ abierto, cliente, onCerrar, onListo }) {
   const [form, setForm] = useState({ nombre: '', tipo: 'odontologo', telefono: '', email: '' });
   const [error, setError] = useState('');
   const [enviando, setEnviando] = useState(false);
   const set = (c) => (e) => setForm((f) => ({ ...f, [c]: e.target.value }));
 
-  useEffect(() => { if (abierto) { setForm({ nombre: '', tipo: 'odontologo', telefono: '', email: '' }); setError(''); } }, [abierto]);
+  useEffect(() => {
+    if (!abierto) return;
+    setForm(cliente
+      ? { nombre: cliente.nombre, tipo: cliente.tipo, telefono: cliente.telefono || '', email: cliente.email || '' }
+      : { nombre: '', tipo: 'odontologo', telefono: '', email: '' });
+    setError('');
+  }, [abierto, cliente]);
 
   async function enviar(e) {
     e.preventDefault();
     setError('');
     setEnviando(true);
     try {
-      await clientesService.crear({
+      const d = {
         nombre: form.nombre.trim(),
         tipo: form.tipo,
-        telefono: form.telefono.trim() || undefined,
-        email: form.email.trim() || undefined,
-      });
+        telefono: form.telefono.trim() || null,
+        email: form.email.trim() || null,
+      };
+      if (cliente) await clientesService.actualizar(cliente.id, d);
+      else await clientesService.crear(d);
       await onListo();
     } catch (err) {
       setError(mensajeError(err));
@@ -67,7 +80,7 @@ function NuevoCliente({ abierto, onCerrar, onListo }) {
   }
 
   return (
-    <Modal abierto={abierto} titulo="Nuevo cliente" onCerrar={onCerrar}>
+    <Modal abierto={abierto} titulo={cliente ? `Editar a ${cliente.nombre}` : 'Nuevo cliente'} onCerrar={onCerrar}>
       <form onSubmit={enviar}>
         <Aviso>{error}</Aviso>
         <Campo etiqueta="Nombre"><input value={form.nombre} onChange={set('nombre')} required /></Campo>
@@ -81,7 +94,7 @@ function NuevoCliente({ abierto, onCerrar, onListo }) {
         <Campo etiqueta="Correo electrónico"><input type="email" value={form.email} onChange={set('email')} /></Campo>
         <div className="pie-modal">
           <button type="button" className="boton secundario" onClick={onCerrar}>Cancelar</button>
-          <button className="boton" disabled={enviando}>{enviando ? 'Guardando…' : 'Guardar cliente'}</button>
+          <button className="boton" disabled={enviando}>{enviando ? 'Guardando…' : cliente ? 'Guardar cambios' : 'Guardar cliente'}</button>
         </div>
       </form>
     </Modal>

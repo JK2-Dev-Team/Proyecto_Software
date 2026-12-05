@@ -6,6 +6,16 @@ import { citasService, clientesService } from '../services/services';
 import { mensajeError } from '../services/api';
 import { ACCION_CITA, ESTADOS_CITA, TRANSICIONES_CITA, formatoFechaHora } from '../constants';
 
+// Solo se pueden editar las citas que todavía no se completaron ni se cancelaron (lo valida también la API).
+const EDITABLES = ['pendiente', 'confirmada'];
+
+// Fecha ISO → valor para <input type="datetime-local"> en la hora local del navegador.
+function aValorLocal(iso) {
+  const d = new Date(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export default function Citas() {
   const [filtro, setFiltro] = useState('');
   const { datos, cargando, error, recargar } = useCarga(async () => {
@@ -18,6 +28,7 @@ export default function Citas() {
 
   const [aviso, setAviso] = useState('');
   const [creando, setCreando] = useState(false);
+  const [editando, setEditando] = useState(null);
   const clientePorId = useMemo(() => new Map((datos?.clientes ?? []).map((c) => [c.id, c.nombre])), [datos]);
   const citas = useMemo(() => [...(datos?.citas ?? [])].sort((a, b) => new Date(a.fecha_hora) - new Date(b.fecha_hora)), [datos]);
 
@@ -71,6 +82,9 @@ export default function Citas() {
                   <td className="suave">{c.notas || '—'}</td>
                   <td><span className={`marca-estado cita-${c.estado}`}>{ESTADOS_CITA[c.estado] ?? c.estado}</span></td>
                   <td className="derecha acciones">
+                    {EDITABLES.includes(c.estado) && (
+                      <button className="boton chico secundario" onClick={() => setEditando(c)}>Editar</button>
+                    )}
                     {(TRANSICIONES_CITA[c.estado] ?? []).map((sig) => (
                       <button key={sig} className={sig === 'cancelada' ? 'boton chico texto' : 'boton chico secundario'} onClick={() => cambiar(c, sig)}>
                         {ACCION_CITA[sig]}
@@ -83,6 +97,13 @@ export default function Citas() {
           </table>
         </div>
       )}
+
+      <EditarCita
+        cita={editando}
+        cliente={editando ? clientePorId.get(editando.cliente_id) : ''}
+        onCerrar={() => setEditando(null)}
+        onListo={async () => { setEditando(null); await recargar(); }}
+      />
 
       <NuevaCita
         abierto={creando}
@@ -138,6 +159,53 @@ function NuevaCita({ abierto, clientes, onCerrar, onCreada }) {
         <div className="pie-modal">
           <button type="button" className="boton secundario" onClick={onCerrar}>Cancelar</button>
           <button className="boton" disabled={enviando}>{enviando ? 'Agendando…' : 'Agendar cita'}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function EditarCita({ cita, cliente, onCerrar, onListo }) {
+  const [form, setForm] = useState({ fecha_hora: '', motivo: '', notas: '' });
+  const [error, setError] = useState('');
+  const [enviando, setEnviando] = useState(false);
+  const set = (c) => (e) => setForm((f) => ({ ...f, [c]: e.target.value }));
+
+  useEffect(() => {
+    if (cita) {
+      setForm({ fecha_hora: aValorLocal(cita.fecha_hora), motivo: cita.motivo, notas: cita.notas || '' });
+      setError('');
+    }
+  }, [cita]);
+
+  async function enviar(e) {
+    e.preventDefault();
+    setError('');
+    setEnviando(true);
+    try {
+      await citasService.actualizar(cita.id, {
+        fecha_hora: new Date(form.fecha_hora).toISOString(),
+        motivo: form.motivo.trim(),
+        notas: form.notas.trim() || null,
+      });
+      await onListo();
+    } catch (err) {
+      setError(mensajeError(err));
+    } finally {
+      setEnviando(false);
+    }
+  }
+
+  return (
+    <Modal abierto={Boolean(cita)} titulo={cita ? `Editar cita de ${cliente}` : ''} onCerrar={onCerrar}>
+      <form onSubmit={enviar}>
+        <Aviso>{error}</Aviso>
+        <Campo etiqueta="Fecha y hora"><input type="datetime-local" value={form.fecha_hora} onChange={set('fecha_hora')} required /></Campo>
+        <Campo etiqueta="Motivo"><input value={form.motivo} onChange={set('motivo')} required /></Campo>
+        <Campo etiqueta="Notas"><textarea rows="3" value={form.notas} onChange={set('notas')} /></Campo>
+        <div className="pie-modal">
+          <button type="button" className="boton secundario" onClick={onCerrar}>Cancelar</button>
+          <button className="boton" disabled={enviando}>{enviando ? 'Guardando…' : 'Guardar cambios'}</button>
         </div>
       </form>
     </Modal>

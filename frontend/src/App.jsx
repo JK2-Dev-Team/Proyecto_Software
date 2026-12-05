@@ -9,6 +9,7 @@ import Inventario from './pages/Inventario';
 import Clientes from './pages/Clientes';
 import Reportes from './pages/Reportes';
 import Usuarios from './pages/Usuarios';
+import Procedimientos from './pages/Procedimientos';
 
 export default function App() {
   return (
@@ -25,6 +26,7 @@ export default function App() {
               <Route path="clientes" element={<Clientes />} />
               <Route path="reportes" element={<Reportes />} />
               <Route path="usuarios" element={<Usuarios />} />
+              <Route path="procedimientos" element={<Procedimientos />} />
             </Route>
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
