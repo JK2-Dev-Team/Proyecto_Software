@@ -4,6 +4,7 @@ const datos = (r) => r.data;
 
 export const authService = {
   login: (email, password) => api.post('/auth/login', { email, password }).then(datos),
+  registro: (d) => api.post('/auth/registro', d).then(datos),
   cambiarPassword: (actual, nueva) => api.put('/auth/password', { actual, nueva }).then(datos),
 };
 

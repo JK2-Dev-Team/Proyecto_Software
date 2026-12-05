@@ -10,6 +10,11 @@ async function registrar(req, res) {
   res.status(201).json(usuario);
 }
 
+async function registrarCliente(req, res) {
+  const resultado = await authService.registrarCliente(req.body);
+  res.status(201).json(resultado);
+}
+
 async function perfil(req, res) {
   const usuario = await authService.obtenerPerfil(req.user.id);
   res.json(usuario);
@@ -20,4 +25,4 @@ async function cambiarPassword(req, res) {
   res.status(204).end();
 }
 
-module.exports = { login, registrar, perfil, cambiarPassword };
+module.exports = { login, registrar, registrarCliente, perfil, cambiarPassword };

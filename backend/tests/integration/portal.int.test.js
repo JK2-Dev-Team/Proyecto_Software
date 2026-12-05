@@ -196,3 +196,49 @@ describe('cuentas de cliente y contraseña propia', () => {
     expect((await login('NuevaClave99')).status).toBe(200);
   });
 });
+
+describe('registro público de clientes (POST /api/auth/registro)', () => {
+  const registro = (datos) => request(app).post('/api/auth/registro').send(datos);
+  const nuevo = { nombre: 'Dra. Carla Núñez', email: 'Carla@Prueba.co', password: 'ClaveSegura1', tipo: 'odontologo', telefono: '3001112233' };
+
+  test('201: crea el cliente y su cuenta enlazada, y deja la sesión iniciada en el portal', async () => {
+    const res = await registro(nuevo);
+    expect(res.status).toBe(201);
+    expect(res.body.usuario).toEqual(expect.objectContaining({ nombre: 'Dra. Carla Núñez', email: 'carla@prueba.co', rol: 'cliente' }));
+    expect(res.body.usuario.password_hash).toBeUndefined();
+
+    const { rows } = await db.query(
+      `SELECT u.rol, c.nombre, c.tipo, c.telefono, c.email FROM usuarios u JOIN clientes c ON c.id = u.cliente_id
+       WHERE u.email = 'carla@prueba.co'`
+    );
+    expect(rows).toEqual([{ rol: 'cliente', nombre: 'Dra. Carla Núñez', tipo: 'odontologo', telefono: '3001112233', email: 'carla@prueba.co' }]);
+
+    const h = { Authorization: `Bearer ${res.body.token}` };
+    expect((await request(app).get('/api/portal/perfil').set(h)).status).toBe(200);
+    expect((await request(app).get('/api/clientes').set(h)).status).toBe(403);
+  });
+
+  test('nunca crea cuentas del personal aunque se envíe un rol', async () => {
+    const res = await registro({ ...nuevo, rol: 'admin' });
+    expect(res.status).toBe(201);
+    expect(res.body.usuario.rol).toBe('cliente');
+  });
+
+  test('409 con un correo ya registrado, sin dejar un cliente huérfano', async () => {
+    const antes = (await db.query('SELECT COUNT(*)::int AS n FROM clientes')).rows[0].n;
+    const res = await registro({ ...nuevo, email: 'ana@prueba.co' });
+    expect(res.status).toBe(409);
+    expect((await db.query('SELECT COUNT(*)::int AS n FROM clientes')).rows[0].n).toBe(antes);
+  });
+
+  test.each([
+    [{ nombre: '' }, 'nombre'],
+    [{ email: 'no-es-correo' }, 'email'],
+    [{ password: 'corta' }, 'contraseña'],
+    [{ tipo: 'admin' }, 'odontólogo'],
+  ])('400 con datos inválidos %o', async (cambio, texto) => {
+    const res = await registro({ ...nuevo, ...cambio });
+    expect(res.status).toBe(400);
+    expect(res.body.error.toLowerCase()).toContain(texto);
+  });
+});
