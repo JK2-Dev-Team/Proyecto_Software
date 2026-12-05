@@ -1,0 +1,815 @@
+diff --git a/backend/src/app.js b/backend/src/app.js
+index 446b867..6c0a1d6 100644
+--- a/backend/src/app.js
++++ b/backend/src/app.js
+@@ -14,6 +14,7 @@ app.use(express.json());
+ app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+ app.use('/api', routes);
+ app.use('/api', require('./routes/ordenesInventario.routes'));
++app.use('/api', require('./routes/reportes.routes'));
+ 
+ app.use(notFound);
+ app.use(errorHandler);
+diff --git a/backend/src/controllers/reporteController.js b/backend/src/controllers/reporteController.js
+new file mode 100644
+index 0000000..a4c9223
+--- /dev/null
++++ b/backend/src/controllers/reporteController.js
+@@ -0,0 +1,11 @@
++module.exports = (reportes) => ({
++  ordenes: async (req, res, next) => {
++    try { res.json(await reportes.ordenes(req.query)); } catch (e) { next(e); }
++  },
++  consumoInsumos: async (req, res, next) => {
++    try { res.json(await reportes.consumoInsumos(req.query)); } catch (e) { next(e); }
++  },
++  citasSemanales: async (req, res, next) => {
++    try { res.json(await reportes.citasSemanales(req.query)); } catch (e) { next(e); }
++  },
++});
+diff --git a/backend/src/routes/reportes.routes.js b/backend/src/routes/reportes.routes.js
+new file mode 100644
+index 0000000..2c0f88b
+--- /dev/null
++++ b/backend/src/routes/reportes.routes.js
+@@ -0,0 +1,18 @@
++const express = require('express');
++const { authenticate } = require('../middlewares/auth');
++const db = require('../db/connection');
++const { createReporteService } = require('../services/reporteService');
++
++const reportes = createReporteService({ db });
++const rc = require('../controllers/reporteController')(reportes);
++
++const router = express.Router();
++
++// authenticate va en cada ruta (no con router.use) para que las rutas
++// inexistentes sigan llegando al manejador 404 de la app.
++// Para que solo el administrador vea los reportes, agrega authorize('admin') después de authenticate.
++router.get('/reportes/ordenes', authenticate, rc.ordenes);
++router.get('/reportes/consumo-insumos', authenticate, rc.consumoInsumos);
++router.get('/reportes/citas', authenticate, rc.citasSemanales);
++
++module.exports = router;
+diff --git a/backend/src/services/reporteService.js b/backend/src/services/reporteService.js
+new file mode 100644
+index 0000000..c054905
+--- /dev/null
++++ b/backend/src/services/reporteService.js
+@@ -0,0 +1,161 @@
++const { AppError } = require('../utils/errors');
++const { ESTADOS: ESTADOS_ORDEN } = require('../patterns/estadosOrden');
++
++// Los reportes agrupan por día/semana en la hora de Colombia, no en UTC: una orden creada a las
++// 9 p. m. del 30 de octubre en Bogotá ya es "31 de octubre" en UTC y se contaría en el día equivocado.
++const ZONA = 'America/Bogota';
++const ESTADOS_CITA = ['pendiente', 'confirmada', 'completada', 'cancelada'];
++const DIAS_POR_DEFECTO = 30;
++const MAX_DIAS = 366;
++const MS_DIA = 86400000;
++
++// ---------- Utilidades de fechas (texto "AAAA-MM-DD", siempre calculadas en UTC para evitar corrimientos) ----------
++const aFecha = (texto) => new Date(`${texto}T00:00:00Z`);
++const aTexto = (fecha) => fecha.toISOString().slice(0, 10);
++const sumarDias = (texto, n) => aTexto(new Date(aFecha(texto).getTime() + n * MS_DIA));
++// Lunes de la semana de una fecha (las semanas van de lunes a domingo, igual que date_trunc('week') en PostgreSQL)
++const lunesDe = (texto) => sumarDias(texto, -((aFecha(texto).getUTCDay() + 6) % 7));
++
++function validarFecha(valor, campo) {
++  const formatoOk = typeof valor === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(valor);
++  const fecha = formatoOk ? aFecha(valor) : null;
++  // La segunda comprobación atrapa fechas imposibles como 2026-02-30, que JavaScript "corregiría" a marzo
++  if (!fecha || Number.isNaN(fecha.getTime()) || aTexto(fecha) !== valor) {
++    throw new AppError(400, `${campo} debe ser una fecha válida con formato AAAA-MM-DD`);
++  }
++  return valor;
++}
++
++// Si no se envía período: los últimos 30 días hasta hoy.
++function resolverPeriodo({ desde, hasta } = {}, hoy) {
++  const fin = hasta ? validarFecha(hasta, 'hasta') : hoy;
++  const inicio = desde ? validarFecha(desde, 'desde') : sumarDias(fin, -(DIAS_POR_DEFECTO - 1));
++  if (inicio > fin) throw new AppError(400, '"desde" no puede ser posterior a "hasta"');
++  const dias = (aFecha(fin) - aFecha(inicio)) / MS_DIA + 1;
++  if (dias > MAX_DIAS) throw new AppError(400, `El período no puede superar ${MAX_DIAS} días`);
++  return { desde: inicio, hasta: fin };
++}
++
++// ---------- Consultas ----------
++// Los parámetros son: $1 = desde, $2 = hasta (inclusive), $3 = zona horaria.
++const FILTRO_FECHA = (columna) => `(${columna} AT TIME ZONE $3::text)::date BETWEEN $1::date AND $2::date`;
++
++const SQL_ORDENES = `
++  SELECT o.cliente_id, c.nombre AS cliente, o.estado, COUNT(*)::int AS total
++  FROM ordenes_trabajo o
++  JOIN clientes c ON c.id = o.cliente_id
++  WHERE ${FILTRO_FECHA('o.created_at')}
++  GROUP BY o.cliente_id, c.nombre, o.estado`;
++
++// Consumo = salidas de inventario. Las que traen orden_id son el descuento automático de las órdenes;
++// las demás son salidas manuales (merma, ajuste, uso fuera de una orden).
++const SQL_CONSUMO = `
++  SELECT i.id AS insumo_id, i.nombre AS insumo, i.unidad,
++         COALESCE(SUM(m.cantidad), 0) AS total_consumido,
++         COALESCE(SUM(m.cantidad) FILTER (WHERE m.orden_id IS NOT NULL), 0) AS consumo_ordenes,
++         COALESCE(SUM(m.cantidad) FILTER (WHERE m.orden_id IS NULL), 0) AS salidas_manuales,
++         COUNT(DISTINCT m.orden_id)::int AS ordenes
++  FROM movimientos_inventario m
++  JOIN insumos i ON i.id = m.insumo_id
++  WHERE m.tipo = 'salida' AND ${FILTRO_FECHA('m.created_at')}
++  GROUP BY i.id, i.nombre, i.unidad`;
++
++const SQL_CITAS = `
++  SELECT to_char(date_trunc('week', c.fecha_hora AT TIME ZONE $3::text), 'YYYY-MM-DD') AS semana_inicio,
++         c.estado, COUNT(*)::int AS total
++  FROM citas c
++  WHERE ${FILTRO_FECHA('c.fecha_hora')}
++  GROUP BY 1, 2`;
++
++function createReporteService({ db, ahora = () => new Date() }) {
++  // "en-CA" devuelve la fecha como AAAA-MM-DD
++  const hoy = () => ahora().toLocaleDateString('en-CA', { timeZone: ZONA });
++
++  // Órdenes creadas en el período, agrupadas por estado actual y por cliente.
++  async function ordenes(query) {
++    const periodo = resolverPeriodo(query, hoy());
++    const { rows } = await db.query(SQL_ORDENES, [periodo.desde, periodo.hasta, ZONA]);
++
++    const porEstado = Object.fromEntries(ESTADOS_ORDEN.map((e) => [e, 0]));
++    const clientes = new Map();
++
++    for (const fila of rows) {
++      const n = Number(fila.total);
++      porEstado[fila.estado] = (porEstado[fila.estado] || 0) + n;
++
++      if (!clientes.has(fila.cliente_id)) {
++        clientes.set(fila.cliente_id, {
++          cliente_id: fila.cliente_id,
++          cliente: fila.cliente,
++          total: 0,
++          estados: Object.fromEntries(ESTADOS_ORDEN.map((e) => [e, 0])),
++        });
++      }
++      const c = clientes.get(fila.cliente_id);
++      c.total += n;
++      c.estados[fila.estado] = (c.estados[fila.estado] || 0) + n;
++    }
++
++    const por_cliente = [...clientes.values()].sort(
++      (a, b) => b.total - a.total || a.cliente.localeCompare(b.cliente, 'es')
++    );
++
++    return {
++      periodo,
++      total: por_cliente.reduce((suma, c) => suma + c.total, 0),
++      por_estado: Object.entries(porEstado).map(([estado, total]) => ({ estado, total })),
++      por_cliente,
++    };
++  }
++
++  // Insumos consumidos (salidas) en el período, de mayor a menor.
++  async function consumoInsumos(query) {
++    const periodo = resolverPeriodo(query, hoy());
++    const { rows } = await db.query(SQL_CONSUMO, [periodo.desde, periodo.hasta, ZONA]);
++
++    const insumos = rows
++      .map((f) => ({
++        insumo_id: f.insumo_id,
++        insumo: f.insumo,
++        unidad: f.unidad,
++        total_consumido: Number(f.total_consumido),
++        consumo_ordenes: Number(f.consumo_ordenes),
++        salidas_manuales: Number(f.salidas_manuales),
++        ordenes: Number(f.ordenes),
++      }))
++      .sort((a, b) => b.total_consumido - a.total_consumido || a.insumo.localeCompare(b.insumo, 'es'));
++
++    return { periodo, insumos };
++  }
++
++  // Citas por semana (lunes a domingo) y estado. Las semanas sin citas aparecen con ceros.
++  async function citasSemanales(query) {
++    const periodo = resolverPeriodo(query, hoy());
++    const { rows } = await db.query(SQL_CITAS, [periodo.desde, periodo.hasta, ZONA]);
++
++    const semanas = new Map();
++    for (let lunes = lunesDe(periodo.desde); lunes <= periodo.hasta; lunes = sumarDias(lunes, 7)) {
++      semanas.set(lunes, {
++        semana_inicio: lunes,
++        semana_fin: sumarDias(lunes, 6),
++        total: 0,
++        ...Object.fromEntries(ESTADOS_CITA.map((e) => [e, 0])),
++      });
++    }
++
++    for (const fila of rows) {
++      const semana = semanas.get(fila.semana_inicio);
++      if (!semana) continue; // no debería ocurrir: las filas ya vienen filtradas por el período
++      const n = Number(fila.total);
++      semana.total += n;
++      semana[fila.estado] = (semana[fila.estado] || 0) + n;
++    }
++
++    const lista = [...semanas.values()];
++    return { periodo, total: lista.reduce((suma, s) => suma + s.total, 0), semanas: lista };
++  }
++
++  return { ordenes, consumoInsumos, citasSemanales };
++}
++
++module.exports = { createReporteService, resolverPeriodo, lunesDe };
+diff --git a/backend/tests/reportes.test.js b/backend/tests/reportes.test.js
+new file mode 100644
+index 0000000..b502a2f
+--- /dev/null
++++ b/backend/tests/reportes.test.js
+@@ -0,0 +1,202 @@
++process.env.JWT_SECRET = 'secreto-de-prueba';
++
++jest.mock('../src/db/connection', () => ({ query: jest.fn() }));
++
++const request = require('supertest');
++const jwt = require('jsonwebtoken');
++const db = require('../src/db/connection');
++const app = require('../src/app');
++const { createReporteService, resolverPeriodo, lunesDe } = require('../src/services/reporteService');
++
++const token = (rol = 'recepcionista') => jwt.sign({ id: 1, rol, nombre: 'Test' }, 'secreto-de-prueba', { expiresIn: '1h' });
++
++// 03:00 UTC del 29 de octubre = 10:00 p. m. del 28 de octubre en Bogotá (UTC-5)
++const AHORA = () => new Date('2026-10-29T03:00:00Z');
++
++function armar(filas = []) {
++  const fakeDb = { query: jest.fn().mockResolvedValue({ rows: filas }) };
++  return { fakeDb, reportes: createReporteService({ db: fakeDb, ahora: AHORA }) };
++}
++
++describe('períodos y fechas', () => {
++  test('sin parámetros: últimos 30 días hasta hoy, con "hoy" calculado en hora de Bogotá', () => {
++    // En UTC ya sería 29 de octubre, pero en Colombia todavía es 28
++    expect(resolverPeriodo({}, '2026-10-28')).toEqual({ desde: '2026-09-29', hasta: '2026-10-28' });
++  });
++
++  test('el servicio usa la hora de Colombia para decidir qué día es hoy', async () => {
++    const { fakeDb, reportes } = armar();
++    await reportes.ordenes({});
++    expect(fakeDb.query.mock.calls[0][1]).toEqual(['2026-09-29', '2026-10-28', 'America/Bogota']);
++  });
++
++  test('solo "desde": termina hoy; solo "hasta": empieza 29 días antes', () => {
++    expect(resolverPeriodo({ desde: '2026-10-01' }, '2026-10-28')).toEqual({ desde: '2026-10-01', hasta: '2026-10-28' });
++    expect(resolverPeriodo({ hasta: '2026-10-31' }, '2026-10-28')).toEqual({ desde: '2026-10-02', hasta: '2026-10-31' });
++  });
++
++  test.each([
++    [{ desde: '28/10/2026' }, /desde/],
++    [{ desde: '2026-13-01' }, /desde/],
++    [{ hasta: '2026-02-30' }, /hasta/], // fecha imposible
++    [{ desde: 'hoy' }, /desde/],
++    [{ desde: '2026-10-20', hasta: '2026-10-01' }, /posterior/],
++    [{ desde: '2024-01-01', hasta: '2026-10-28' }, /366/],
++  ])('rechaza %j con 400', (query, mensaje) => {
++    expect(() => resolverPeriodo(query, '2026-10-28')).toThrow(mensaje);
++    try { resolverPeriodo(query, '2026-10-28'); } catch (e) { expect(e.status).toBe(400); }
++  });
++
++  test('un período inválido no llega a consultar la base de datos', async () => {
++    const { fakeDb, reportes } = armar();
++    await expect(reportes.citasSemanales({ desde: 'mañana' })).rejects.toMatchObject({ status: 400 });
++    expect(fakeDb.query).not.toHaveBeenCalled();
++  });
++
++  test('lunesDe: las semanas van de lunes a domingo', () => {
++    expect(lunesDe('2026-10-26')).toBe('2026-10-26'); // lunes
++    expect(lunesDe('2026-10-28')).toBe('2026-10-26'); // miércoles
++    expect(lunesDe('2026-11-01')).toBe('2026-10-26'); // domingo
++    expect(lunesDe('2026-11-02')).toBe('2026-11-02'); // siguiente lunes
++  });
++});
++
++describe('reporte de órdenes', () => {
++  const filas = [
++    { cliente_id: 1, cliente: 'Dra. Ríos', estado: 'recibido', total: 2 },
++    { cliente_id: 1, cliente: 'Dra. Ríos', estado: 'entregado', total: 1 },
++    { cliente_id: 2, cliente: 'Dr. Álvarez', estado: 'en_modelado', total: '5' }, // pg puede devolver texto
++    { cliente_id: 3, cliente: 'Ana Pérez', estado: 'recibido', total: 3 },
++  ];
++
++  test('cuenta por estado (con todos los estados, aun en cero) y en el orden del ciclo de vida', async () => {
++    const { reportes } = armar(filas);
++    const r = await reportes.ordenes({});
++    expect(r.total).toBe(11);
++    expect(r.por_estado.map((e) => e.estado)).toEqual([
++      'recibido', 'en_modelado', 'en_coccion_acabado', 'control_calidad', 'terminado', 'entregado',
++    ]);
++    expect(r.por_estado.map((e) => e.total)).toEqual([5, 5, 0, 0, 0, 1]);
++  });
++
++  test('agrupa por cliente, de más a menos órdenes, desempatando por nombre', async () => {
++    const { reportes } = armar(filas);
++    const r = await reportes.ordenes({});
++    expect(r.por_cliente.map((c) => [c.cliente, c.total])).toEqual([
++      ['Dr. Álvarez', 5],
++      ['Ana Pérez', 3],
++      ['Dra. Ríos', 3],
++    ]);
++    const rios = r.por_cliente.find((c) => c.cliente_id === 1);
++    expect(rios.estados).toMatchObject({ recibido: 2, entregado: 1, en_modelado: 0 });
++  });
++
++  test('sin órdenes devuelve ceros y listas vacías, no un error', async () => {
++    const { reportes } = armar([]);
++    const r = await reportes.ordenes({});
++    expect(r.total).toBe(0);
++    expect(r.por_cliente).toEqual([]);
++    expect(r.por_estado).toHaveLength(6);
++  });
++});
++
++describe('reporte de consumo de insumos', () => {
++  test('convierte los NUMERIC de PostgreSQL (texto) a número y ordena de mayor a menor consumo', async () => {
++    const { reportes } = armar([
++      { insumo_id: 1, insumo: 'Yeso', unidad: 'g', total_consumido: '150.50', consumo_ordenes: '150.50', salidas_manuales: '0', ordenes: 4 },
++      { insumo_id: 2, insumo: 'Cerámica', unidad: 'g', total_consumido: '300', consumo_ordenes: '280', salidas_manuales: '20', ordenes: '6' },
++    ]);
++    const r = await reportes.consumoInsumos({ desde: '2026-10-01', hasta: '2026-10-31' });
++    expect(r.periodo).toEqual({ desde: '2026-10-01', hasta: '2026-10-31' });
++    expect(r.insumos.map((i) => i.insumo)).toEqual(['Cerámica', 'Yeso']);
++    expect(r.insumos[0]).toEqual({
++      insumo_id: 2, insumo: 'Cerámica', unidad: 'g',
++      total_consumido: 300, consumo_ordenes: 280, salidas_manuales: 20, ordenes: 6,
++    });
++  });
++
++  test('solo consulta salidas: la consulta filtra por tipo = salida', async () => {
++    const { fakeDb, reportes } = armar([]);
++    await reportes.consumoInsumos({});
++    expect(fakeDb.query.mock.calls[0][0]).toMatch(/m\.tipo = 'salida'/);
++  });
++});
++
++describe('reporte de citas por semana', () => {
++  test('incluye todas las semanas del período, también las vacías, de lunes a domingo', async () => {
++    const { reportes } = armar([
++      { semana_inicio: '2026-10-26', estado: 'confirmada', total: 3 },
++      { semana_inicio: '2026-10-26', estado: 'cancelada', total: 1 },
++      { semana_inicio: '2026-11-09', estado: 'pendiente', total: '2' },
++    ]);
++    const r = await reportes.citasSemanales({ desde: '2026-10-28', hasta: '2026-11-10' });
++
++    expect(r.semanas.map((s) => [s.semana_inicio, s.semana_fin])).toEqual([
++      ['2026-10-26', '2026-11-01'],
++      ['2026-11-02', '2026-11-08'], // semana sin citas
++      ['2026-11-09', '2026-11-15'],
++    ]);
++    expect(r.semanas[0]).toMatchObject({ total: 4, confirmada: 3, cancelada: 1, pendiente: 0, completada: 0 });
++    expect(r.semanas[1]).toMatchObject({ total: 0, confirmada: 0 });
++    expect(r.semanas[2]).toMatchObject({ total: 2, pendiente: 2 });
++    expect(r.total).toBe(6);
++  });
++
++  test('un período de un solo día devuelve su semana', async () => {
++    const { reportes } = armar([]);
++    const r = await reportes.citasSemanales({ desde: '2026-10-28', hasta: '2026-10-28' });
++    expect(r.semanas).toHaveLength(1);
++    expect(r.semanas[0].semana_inicio).toBe('2026-10-26');
++  });
++});
++
++describe('rutas HTTP', () => {
++  beforeEach(() => db.query.mockReset());
++
++  test.each(['ordenes', 'consumo-insumos', 'citas'])('/api/reportes/%s exige sesión iniciada (401)', async (ruta) => {
++    const res = await request(app).get(`/api/reportes/${ruta}`);
++    expect(res.status).toBe(401);
++    expect(db.query).not.toHaveBeenCalled();
++  });
++
++  test('una ruta de reportes que no existe sigue respondiendo 404 (no 401)', async () => {
++    const res = await request(app).get('/api/reportes/no-existe');
++    expect(res.status).toBe(404);
++  });
++
++  test('con sesión devuelve el reporte de órdenes', async () => {
++    db.query.mockResolvedValueOnce({ rows: [{ cliente_id: 1, cliente: 'Dra. Ríos', estado: 'recibido', total: 2 }] });
++    const res = await request(app).get('/api/reportes/ordenes?desde=2026-10-01&hasta=2026-10-31').set('Authorization', `Bearer ${token()}`);
++    expect(res.status).toBe(200);
++    expect(res.body.total).toBe(2);
++    expect(res.body.periodo).toEqual({ desde: '2026-10-01', hasta: '2026-10-31' });
++  });
++
++  test('con sesión devuelve el consumo de insumos y las citas', async () => {
++    db.query.mockResolvedValueOnce({ rows: [] });
++    const consumo = await request(app).get('/api/reportes/consumo-insumos').set('Authorization', `Bearer ${token('admin')}`);
++    expect(consumo.status).toBe(200);
++    expect(consumo.body.insumos).toEqual([]);
++
++    db.query.mockResolvedValueOnce({ rows: [] });
++    const citas = await request(app).get('/api/reportes/citas?desde=2026-10-26&hasta=2026-11-01').set('Authorization', `Bearer ${token()}`);
++    expect(citas.status).toBe(200);
++    expect(citas.body.semanas).toHaveLength(1);
++  });
++
++  test('fechas inválidas responden 400 con un mensaje claro', async () => {
++    const res = await request(app).get('/api/reportes/citas?desde=ayer').set('Authorization', `Bearer ${token()}`);
++    expect(res.status).toBe(400);
++    expect(res.body.error).toMatch(/desde/);
++    expect(db.query).not.toHaveBeenCalled();
++  });
++
++  test('un fallo de la base de datos responde 500 genérico, sin filtrar detalles', async () => {
++    jest.spyOn(console, 'error').mockImplementation(() => {});
++    db.query.mockRejectedValueOnce(new Error('connection to server at "db.supabase.co" failed'));
++    const res = await request(app).get('/api/reportes/ordenes').set('Authorization', `Bearer ${token()}`);
++    expect(res.status).toBe(500);
++    expect(JSON.stringify(res.body)).not.toMatch(/supabase/);
++    console.error.mockRestore();
++  });
++});
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index 2aac0ef..ac90576 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -7,6 +7,7 @@ import Ordenes from './pages/Ordenes';
+ import Citas from './pages/Citas';
+ import Inventario from './pages/Inventario';
+ import Clientes from './pages/Clientes';
++import Reportes from './pages/Reportes';
+ 
+ export default function App() {
+   return (
+@@ -21,6 +22,7 @@ export default function App() {
+               <Route path="citas" element={<Citas />} />
+               <Route path="inventario" element={<Inventario />} />
+               <Route path="clientes" element={<Clientes />} />
++              <Route path="reportes" element={<Reportes />} />
+             </Route>
+           </Route>
+           <Route path="*" element={<Navigate to="/" replace />} />
+diff --git a/frontend/src/components/Layout.jsx b/frontend/src/components/Layout.jsx
+index a3d96bc..0beb5cb 100644
+--- a/frontend/src/components/Layout.jsx
++++ b/frontend/src/components/Layout.jsx
+@@ -8,6 +8,7 @@ const ENLACES = [
+   { a: '/citas', texto: 'Citas' },
+   { a: '/inventario', texto: 'Inventario', conAlertas: true },
+   { a: '/clientes', texto: 'Clientes' },
++  { a: '/reportes', texto: 'Reportes' },
+ ];
+ 
+ export default function Layout() {
+diff --git a/frontend/src/pages/Reportes.jsx b/frontend/src/pages/Reportes.jsx
+new file mode 100644
+index 0000000..d3afc94
+--- /dev/null
++++ b/frontend/src/pages/Reportes.jsx
+@@ -0,0 +1,295 @@
++import { useState } from 'react';
++import useCarga from '../hooks/useCarga';
++import { Aviso, Vacio } from '../components/ui';
++import { reportesService } from '../services/services';
++import { ESTADOS, ESTADOS_CITA, etiquetaEstado, formatoNumero } from '../constants';
++
++/* ---------- Fechas (siempre como texto AAAA-MM-DD, igual que el backend) ---------- */
++
++// "Hoy" según la hora de Colombia, aunque el navegador esté en otra zona.
++const hoyBogota = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
++
++function sumarDias(fecha, dias) {
++  const [y, m, d] = fecha.split('-').map(Number);
++  return new Date(Date.UTC(y, m - 1, d + dias)).toISOString().slice(0, 10);
++}
++
++const primeroDelMes = (fecha) => `${fecha.slice(0, 7)}-01`;
++const ultimoDelMes = (fecha) => sumarDias(`${sumarDias(primeroDelMes(fecha), 32).slice(0, 7)}-01`, -1);
++
++const PRESETS = [
++  { id: 'mes', texto: 'Este mes', rango: (hoy) => ({ desde: primeroDelMes(hoy), hasta: hoy }) },
++  {
++    id: 'mes-anterior',
++    texto: 'Mes anterior',
++    rango: (hoy) => {
++      const ultimo = sumarDias(primeroDelMes(hoy), -1);
++      return { desde: primeroDelMes(ultimo), hasta: ultimoDelMes(ultimo) };
++    },
++  },
++  { id: '30', texto: 'Últimos 30 días', rango: (hoy) => ({ desde: sumarDias(hoy, -29), hasta: hoy }) },
++  { id: '90', texto: 'Últimos 90 días', rango: (hoy) => ({ desde: sumarDias(hoy, -89), hasta: hoy }) },
++];
++
++// Formato propio ("26 oct", "26 oct 2026"): toLocaleDateString varía entre navegadores ("26 de oct. de 2026").
++const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
++const corta = (fecha) => `${Number(fecha.slice(8, 10))} ${MESES[Number(fecha.slice(5, 7)) - 1]}`;
++const larga = (fecha) => `${corta(fecha)} ${fecha.slice(0, 4)}`;
++const etiquetaSemana = (s) => `${corta(s.semana_inicio)} – ${corta(s.semana_fin)}`;
++
++function validarRango({ desde, hasta }) {
++  if (!desde || !hasta) return 'Elige la fecha inicial y la final.';
++  if (desde > hasta) return 'La fecha inicial no puede ser posterior a la final.';
++  if (hasta > sumarDias(desde, 365)) return 'El período no puede superar 366 días.';
++  return '';
++}
++
++/* ---------- Página ---------- */
++
++export default function Reportes() {
++  const [preset, setPreset] = useState('mes');
++  const [rango, setRango] = useState(() => PRESETS[0].rango(hoyBogota()));
++  const problema = validarRango(rango);
++
++  const { datos, cargando, error } = useCarga(
++    () => {
++      if (problema) return Promise.resolve(null);
++      return Promise.all([
++        reportesService.ordenes(rango),
++        reportesService.consumoInsumos(rango),
++        reportesService.citas(rango),
++      ]).then(([ordenes, consumo, citas]) => ({ ordenes, consumo, citas }));
++    },
++    [rango.desde, rango.hasta]
++  );
++
++  function elegirPreset(p) {
++    setPreset(p.id);
++    setRango(p.rango(hoyBogota()));
++  }
++
++  function cambiarFecha(campo) {
++    return (e) => {
++      setPreset('');
++      setRango((r) => ({ ...r, [campo]: e.target.value }));
++    };
++  }
++
++  return (
++    <>
++      <div className="cabecera-pagina">
++        <h1>Reportes</h1>
++      </div>
++
++      <section className="periodo" aria-label="Período del reporte">
++        <div className="presets" role="group" aria-label="Períodos rápidos">
++          {PRESETS.map((p) => (
++            <button
++              key={p.id}
++              type="button"
++              className={`boton chico ${preset === p.id ? '' : 'secundario'}`}
++              aria-pressed={preset === p.id}
++              onClick={() => elegirPreset(p)}
++            >
++              {p.texto}
++            </button>
++          ))}
++        </div>
++        <div className="fechas">
++          <label className="campo">
++            <span>Desde</span>
++            <input type="date" value={rango.desde} max={rango.hasta || undefined} onChange={cambiarFecha('desde')} />
++          </label>
++          <label className="campo">
++            <span>Hasta</span>
++            <input type="date" value={rango.hasta} min={rango.desde || undefined} onChange={cambiarFecha('hasta')} />
++          </label>
++        </div>
++      </section>
++
++      <Aviso>{problema || error}</Aviso>
++      {cargando && !datos && !problema && <p className="suave">Calculando reportes…</p>}
++
++      {datos && !problema && (
++        <div className={cargando ? 'reportes actualizando' : 'reportes'}>
++          <p className="suave rotulo-periodo">
++            Del {larga(rango.desde)} al {larga(rango.hasta)}
++          </p>
++          <Resumen {...datos} />
++          <OrdenesPorEstado reporte={datos.ordenes} />
++          <OrdenesPorCliente reporte={datos.ordenes} />
++          <ConsumoInsumos reporte={datos.consumo} />
++          <CitasPorSemana reporte={datos.citas} />
++        </div>
++      )}
++    </>
++  );
++}
++
++/* ---------- Bloques ---------- */
++
++function Resumen({ ordenes, consumo, citas }) {
++  const terminadas = ordenes.por_estado.filter((e) => e.estado === 'terminado' || e.estado === 'entregado').reduce((a, e) => a + e.total, 0);
++  const canceladas = citas.semanas.reduce((a, s) => a + s.cancelada, 0);
++  return (
++    <div className="resumen">
++      <Dato valor={ordenes.total} texto="Órdenes creadas" detalle={`${terminadas} terminadas o entregadas`} />
++      <Dato valor={consumo.insumos.length} texto="Insumos con salidas" detalle="consumo en órdenes y salidas manuales" />
++      <Dato valor={citas.total} texto="Citas programadas" detalle={`${canceladas} canceladas`} />
++    </div>
++  );
++}
++
++function Dato({ valor, texto, detalle }) {
++  return (
++    <div className="dato">
++      <strong>{formatoNumero(valor)}</strong>
++      <span>{texto}</span>
++      <small>{detalle}</small>
++    </div>
++  );
++}
++
++function Bloque({ titulo, ayuda, children }) {
++  return (
++    <section className="bloque-reporte">
++      <h2>{titulo}</h2>
++      {ayuda && <p className="suave">{ayuda}</p>}
++      {children}
++    </section>
++  );
++}
++
++function OrdenesPorEstado({ reporte }) {
++  const max = Math.max(1, ...reporte.por_estado.map((e) => e.total));
++  return (
++    <Bloque titulo="Órdenes por estado" ayuda="Estado actual de las órdenes creadas en el período.">
++      {reporte.total === 0 ? (
++        <Vacio titulo="No hay órdenes en este período" />
++      ) : (
++        <ul className="barras">
++          {reporte.por_estado.map((e) => (
++            <li key={e.estado}>
++              <span className="barra-etiqueta">{etiquetaEstado(e.estado)}</span>
++              <span className="barra-pista" aria-hidden="true">
++                <span className="barra-relleno" style={{ width: `${(e.total / max) * 100}%` }} />
++              </span>
++              <span className="barra-valor">{e.total}</span>
++            </li>
++          ))}
++        </ul>
++      )}
++    </Bloque>
++  );
++}
++
++function OrdenesPorCliente({ reporte }) {
++  return (
++    <Bloque titulo="Órdenes por cliente">
++      {reporte.por_cliente.length === 0 ? (
++        <Vacio titulo="Ningún cliente tiene órdenes en este período" />
++      ) : (
++        <div className="tabla-envoltorio">
++          <table>
++            <thead>
++              <tr>
++                <th>Cliente</th>
++                {ESTADOS.map((e) => <th key={e.id} className="num">{e.etiqueta}</th>)}
++                <th className="num">Total</th>
++              </tr>
++            </thead>
++            <tbody>
++              {reporte.por_cliente.map((c) => (
++                <tr key={c.cliente_id}>
++                  <td>{c.cliente}</td>
++                  {ESTADOS.map((e) => (
++                    <td key={e.id} className={c.estados[e.id] ? 'num' : 'num cero'}>{c.estados[e.id]}</td>
++                  ))}
++                  <td className="num total">{c.total}</td>
++                </tr>
++              ))}
++            </tbody>
++          </table>
++        </div>
++      )}
++    </Bloque>
++  );
++}
++
++function ConsumoInsumos({ reporte }) {
++  return (
++    <Bloque
++      titulo="Consumo de insumos"
++      ayuda="Salidas de inventario: las descontadas automáticamente por las órdenes y las registradas a mano."
++    >
++      {reporte.insumos.length === 0 ? (
++        <Vacio titulo="No hubo salidas de insumos en este período" />
++      ) : (
++        <div className="tabla-envoltorio">
++          <table>
++            <thead>
++              <tr>
++                <th>Insumo</th>
++                <th className="num">Total consumido</th>
++                <th className="num">En órdenes</th>
++                <th className="num">Salidas manuales</th>
++                <th className="num">Órdenes</th>
++              </tr>
++            </thead>
++            <tbody>
++              {reporte.insumos.map((i) => (
++                <tr key={i.insumo_id}>
++                  <td>{i.insumo}</td>
++                  <td className="num total">{formatoNumero(i.total_consumido)} {i.unidad}</td>
++                  <td className="num">{formatoNumero(i.consumo_ordenes)} {i.unidad}</td>
++                  <td className="num">{formatoNumero(i.salidas_manuales)} {i.unidad}</td>
++                  <td className="num">{i.ordenes}</td>
++                </tr>
++              ))}
++            </tbody>
++          </table>
++        </div>
++      )}
++    </Bloque>
++  );
++}
++
++function CitasPorSemana({ reporte }) {
++  const max = Math.max(1, ...reporte.semanas.map((s) => s.total));
++  return (
++    <Bloque titulo="Citas por semana" ayuda="Las semanas van de lunes a domingo; en las semanas de los extremos solo se cuentan los días del período.">
++      {reporte.total === 0 ? (
++        <Vacio titulo="No hay citas en este período" />
++      ) : (
++        <div className="tabla-envoltorio">
++          <table>
++            <thead>
++              <tr>
++                <th>Semana</th>
++                <th aria-label="Gráfico"></th>
++                <th className="num">Total</th>
++                {Object.entries(ESTADOS_CITA).map(([id, texto]) => <th key={id} className="num">{texto}</th>)}
++              </tr>
++            </thead>
++            <tbody>
++              {reporte.semanas.map((s) => (
++                <tr key={s.semana_inicio}>
++                  <td className="nowrap">{etiquetaSemana(s)}</td>
++                  <td className="celda-barra">
++                    <span className="barra-pista" aria-hidden="true">
++                      <span className="barra-relleno" style={{ width: `${(s.total / max) * 100}%` }} />
++                    </span>
++                  </td>
++                  <td className="num total">{s.total}</td>
++                  {Object.keys(ESTADOS_CITA).map((id) => (
++                    <td key={id} className={s[id] ? 'num' : 'num cero'}>{s[id]}</td>
++                  ))}
++                </tr>
++              ))}
++            </tbody>
++          </table>
++        </div>
++      )}
++    </Bloque>
++  );
++}
+diff --git a/frontend/src/services/services.js b/frontend/src/services/services.js
+index e82c18f..9b2964a 100644
+--- a/frontend/src/services/services.js
++++ b/frontend/src/services/services.js
+@@ -34,3 +34,9 @@ export const inventarioService = {
+   crear: (d) => api.post('/inventario', d).then(datos),
+   movimiento: (id, d) => api.post(`/inventario/${id}/movimientos`, d).then(datos),
+ };
++
++export const reportesService = {
++  ordenes: (params) => api.get('/reportes/ordenes', { params }).then(datos),
++  consumoInsumos: (params) => api.get('/reportes/consumo-insumos', { params }).then(datos),
++  citas: (params) => api.get('/reportes/citas', { params }).then(datos),
++};
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index 5f2f182..8af51a9 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -147,4 +147,35 @@ td.acciones .boton + .boton { margin-left: 6px; }
+   .fila { grid-template-columns: 1fr; }
+ }
+ 
++/* ---------- Reportes ---------- */
++.periodo { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px 24px; margin-bottom: 20px; }
++.presets { display: flex; flex-wrap: wrap; gap: 8px; }
++.fechas { display: flex; flex-wrap: wrap; gap: 12px; }
++.fechas .campo { margin-bottom: 0; }
++.rotulo-periodo { margin-bottom: 14px; }
++.reportes { transition: opacity 0.15s; }
++.reportes.actualizando { opacity: 0.55; }
++.resumen { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin-bottom: 8px; }
++.dato { display: flex; flex-direction: column; background: var(--porcelana); border: 1px solid var(--linea); border-radius: 8px; padding: 14px 16px; }
++.dato strong { font-family: var(--fuente-titulo); font-size: 2rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
++.dato span { font-weight: 600; }
++.dato small { color: var(--tinta-suave); }
++.bloque-reporte { margin-top: 28px; }
++.bloque-reporte > h2 { margin-bottom: 4px; }
++.bloque-reporte > .suave { margin-bottom: 10px; }
++.bloque-reporte .tabla-envoltorio, .bloque-reporte .barras { margin-top: 10px; }
++.barras { list-style: none; padding: 14px 16px; margin: 0; background: var(--porcelana); border: 1px solid var(--linea); border-radius: 8px; display: grid; gap: 10px; }
++.barras li { display: grid; grid-template-columns: minmax(110px, 160px) 1fr 40px; align-items: center; gap: 12px; }
++.barra-valor { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
++.barra-pista { display: block; height: 12px; background: var(--yeso); border-radius: 6px; overflow: hidden; min-width: 80px; }
++.barra-relleno { display: block; height: 100%; background: var(--cera); border-radius: 6px; }
++.celda-barra { width: 28%; min-width: 110px; }
++td.cero { color: var(--tinta-suave); opacity: 0.6; }
++td.total { font-weight: 600; }
++.nowrap, .bloque-reporte td:first-child { white-space: nowrap; }
++.barra-etiqueta { min-width: 0; }
++@media (max-width: 800px) {
++  .barras li { grid-template-columns: 125px 1fr 28px; gap: 8px; }
++}
++
+ @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }

@@ -1,0 +1,704 @@
+diff --git a/backend/src/app.js b/backend/src/app.js
+index 6c0a1d6..41596b0 100644
+--- a/backend/src/app.js
++++ b/backend/src/app.js
+@@ -15,6 +15,7 @@ app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+ app.use('/api', routes);
+ app.use('/api', require('./routes/ordenesInventario.routes'));
+ app.use('/api', require('./routes/reportes.routes'));
++app.use('/api', require('./routes/usuarios.routes'));
+ 
+ app.use(notFound);
+ app.use(errorHandler);
+diff --git a/backend/src/controllers/usuarioController.js b/backend/src/controllers/usuarioController.js
+new file mode 100644
+index 0000000..c245901
+--- /dev/null
++++ b/backend/src/controllers/usuarioController.js
+@@ -0,0 +1,17 @@
++module.exports = (usuarios) => ({
++  listar: async (req, res, next) => {
++    try { res.json(await usuarios.listar()); } catch (e) { next(e); }
++  },
++  crear: async (req, res, next) => {
++    try { res.status(201).json(await usuarios.crear(req.body)); } catch (e) { next(e); }
++  },
++  actualizar: async (req, res, next) => {
++    try { res.json(await usuarios.actualizar(req.user.id, req.params.id, req.body)); } catch (e) { next(e); }
++  },
++  restablecerPassword: async (req, res, next) => {
++    try {
++      await usuarios.restablecerPassword(req.params.id, (req.body || {}).password);
++      res.status(204).end();
++    } catch (e) { next(e); }
++  },
++});
+diff --git a/backend/src/routes/usuarios.routes.js b/backend/src/routes/usuarios.routes.js
+new file mode 100644
+index 0000000..39c17bc
+--- /dev/null
++++ b/backend/src/routes/usuarios.routes.js
+@@ -0,0 +1,20 @@
++const express = require('express');
++const { authenticate, authorize } = require('../middlewares/auth');
++const db = require('../db/connection');
++const { createUsuarioService } = require('../services/usuarioService');
++
++const usuarios = createUsuarioService({ db });
++const uc = require('../controllers/usuarioController')(usuarios);
++
++const router = express.Router();
++
++// authenticate va en cada ruta (no con router.use) para que las rutas inexistentes
++// sigan llegando al manejador 404 de la app. Toda la gestión de usuarios es solo para administradores.
++const soloAdmin = [authenticate, authorize('admin')];
++
++router.get('/usuarios', soloAdmin, uc.listar);
++router.post('/usuarios', soloAdmin, uc.crear);
++router.patch('/usuarios/:id', soloAdmin, uc.actualizar);
++router.put('/usuarios/:id/password', soloAdmin, uc.restablecerPassword);
++
++module.exports = router;
+diff --git a/backend/src/services/usuarioService.js b/backend/src/services/usuarioService.js
+new file mode 100644
+index 0000000..24b1b2f
+--- /dev/null
++++ b/backend/src/services/usuarioService.js
+@@ -0,0 +1,108 @@
++const bcrypt = require('bcryptjs');
++const { AppError } = require('../utils/errors');
++const { parseId, textoRequerido, emailValido } = require('../utils/validators');
++
++const ROLES = ['admin', 'recepcionista'];
++// Nunca se selecciona password_hash: la contraseña no sale de la base de datos por ninguna ruta.
++const COLUMNAS = 'id, nombre, email, rol, activo, created_at';
++
++function validarPassword(password) {
++  if (typeof password !== 'string' || password.length < 8) {
++    throw new AppError(400, 'La contraseña debe tener al menos 8 caracteres');
++  }
++  // bcrypt solo usa los primeros 72 bytes: una clave más larga daría una falsa sensación de seguridad.
++  if (Buffer.byteLength(password, 'utf8') > 72) {
++    throw new AppError(400, 'La contraseña no puede superar 72 caracteres');
++  }
++  return password;
++}
++
++function validarRol(rol) {
++  if (!ROLES.includes(rol)) {
++    throw new AppError(400, `rol inválido. Valores permitidos: ${ROLES.join(', ')}`);
++  }
++  return rol;
++}
++
++// `rondas` es el costo de bcrypt: 10 en producción; las pruebas usan un valor bajo para ir rápido.
++function createUsuarioService({ db, rondas = 10 }) {
++  async function listar() {
++    const { rows } = await db.query(`SELECT ${COLUMNAS} FROM usuarios ORDER BY activo DESC, nombre`);
++    return rows;
++  }
++
++  async function crear(datos = {}) {
++    const nombre = textoRequerido(datos.nombre, 'nombre', 120);
++    const email = emailValido(datos.email);
++    const password = validarPassword(datos.password);
++    const rol = validarRol(datos.rol);
++
++    const hash = await bcrypt.hash(password, rondas);
++    // Un correo repetido lo convierte el manejador de errores en un 409 (código 23505 de PostgreSQL).
++    const { rows } = await db.query(
++      `INSERT INTO usuarios (nombre, email, password_hash, rol)
++       VALUES ($1, $2, $3, $4) RETURNING ${COLUMNAS}`,
++      [nombre, email, hash, rol]
++    );
++    return rows[0];
++  }
++
++  async function haySuplente(id) {
++    const { rows } = await db.query(
++      "SELECT COUNT(*)::int AS n FROM usuarios WHERE rol = 'admin' AND activo = TRUE AND id <> $1",
++      [id]
++    );
++    return Number(rows[0].n) > 0;
++  }
++
++  // actorId = quien hace el cambio (viene del token). Permite cambiar nombre, rol y activo.
++  async function actualizar(actorId, idParam, datos = {}) {
++    const id = parseId(idParam);
++    const cambios = {};
++
++    if (datos.nombre !== undefined) cambios.nombre = textoRequerido(datos.nombre, 'nombre', 120);
++    if (datos.rol !== undefined) cambios.rol = validarRol(datos.rol);
++    if (datos.activo !== undefined) {
++      if (typeof datos.activo !== 'boolean') throw new AppError(400, 'activo debe ser verdadero o falso');
++      cambios.activo = datos.activo;
++    }
++    if (Object.keys(cambios).length === 0) {
++      throw new AppError(400, 'Indica al menos un dato a cambiar: nombre, rol o activo');
++    }
++
++    const { rows: actuales } = await db.query(`SELECT ${COLUMNAS} FROM usuarios WHERE id = $1`, [id]);
++    const actual = actuales[0];
++    if (!actual) throw new AppError(404, 'Usuario no encontrado');
++
++    const nuevo = { ...actual, ...cambios };
++
++    // Protección 1: nadie puede quitarse a sí mismo el acceso.
++    if (id === Number(actorId)) {
++      if (!nuevo.activo) throw new AppError(409, 'No puedes desactivar tu propia cuenta');
++      if (nuevo.rol !== 'admin') throw new AppError(409, 'No puedes quitarte tu propio rol de administrador');
++    }
++
++    // Protección 2: el sistema nunca se queda sin un administrador activo.
++    const dejaDeSerAdminActivo = actual.rol === 'admin' && actual.activo && (nuevo.rol !== 'admin' || !nuevo.activo);
++    if (dejaDeSerAdminActivo && !(await haySuplente(id))) {
++      throw new AppError(409, 'Debe quedar al menos un administrador activo');
++    }
++
++    const { rows } = await db.query(
++      `UPDATE usuarios SET nombre = $1, rol = $2, activo = $3 WHERE id = $4 RETURNING ${COLUMNAS}`,
++      [nuevo.nombre, nuevo.rol, nuevo.activo, id]
++    );
++    return rows[0];
++  }
++
++  async function restablecerPassword(idParam, password) {
++    const id = parseId(idParam);
++    const hash = await bcrypt.hash(validarPassword(password), rondas);
++    const { rowCount } = await db.query('UPDATE usuarios SET password_hash = $1 WHERE id = $2', [hash, id]);
++    if (rowCount === 0) throw new AppError(404, 'Usuario no encontrado');
++  }
++
++  return { listar, crear, actualizar, restablecerPassword };
++}
++
++module.exports = { createUsuarioService, ROLES };
+diff --git a/backend/tests/usuarios.test.js b/backend/tests/usuarios.test.js
+new file mode 100644
+index 0000000..7b3821d
+--- /dev/null
++++ b/backend/tests/usuarios.test.js
+@@ -0,0 +1,206 @@
++process.env.JWT_SECRET = 'secreto-de-prueba';
++
++jest.mock('../src/db/connection', () => ({ query: jest.fn() }));
++
++const request = require('supertest');
++const jwt = require('jsonwebtoken');
++const bcrypt = require('bcryptjs');
++const db = require('../src/db/connection');
++const app = require('../src/app');
++const { createUsuarioService } = require('../src/services/usuarioService');
++
++const token = (rol = 'admin', id = 1) => jwt.sign({ id, rol, nombre: 'Test' }, 'secreto-de-prueba', { expiresIn: '1h' });
++
++const admin = { id: 1, nombre: 'Miguel', email: 'miguel@x.com', rol: 'admin', activo: true };
++const recepcion = { id: 2, nombre: 'Ana', email: 'ana@x.com', rol: 'recepcionista', activo: true };
++
++function armar() {
++  const fakeDb = { query: jest.fn() };
++  return { fakeDb, usuarios: createUsuarioService({ db: fakeDb, rondas: 4 }) };
++}
++
++describe('listar', () => {
++  test('nunca pide ni devuelve la contraseña', async () => {
++    const { fakeDb, usuarios } = armar();
++    fakeDb.query.mockResolvedValueOnce({ rows: [admin, recepcion] });
++    const r = await usuarios.listar();
++    expect(r).toHaveLength(2);
++    expect(fakeDb.query.mock.calls[0][0]).not.toMatch(/password/);
++  });
++});
++
++describe('crear', () => {
++  const datos = { nombre: '  Laura  ', email: 'LAURA@X.com', password: 'ClaveSegura1', rol: 'recepcionista' };
++
++  test('guarda la contraseña cifrada, normaliza nombre y correo, y no devuelve el hash', async () => {
++    const { fakeDb, usuarios } = armar();
++    fakeDb.query.mockResolvedValueOnce({ rows: [{ id: 5, nombre: 'Laura', email: 'laura@x.com', rol: 'recepcionista', activo: true }] });
++    const r = await usuarios.crear(datos);
++
++    const [sql, params] = fakeDb.query.mock.calls[0];
++    expect(params[0]).toBe('Laura');
++    expect(params[1]).toBe('laura@x.com');
++    expect(params[2]).not.toBe('ClaveSegura1');
++    expect(await bcrypt.compare('ClaveSegura1', params[2])).toBe(true);
++    expect(sql).toMatch(/RETURNING id, nombre, email, rol, activo, created_at/);
++    expect(r).not.toHaveProperty('password_hash');
++  });
++
++  test.each([
++    [{ nombre: '' }, /nombre/],
++    [{ email: 'no-es-correo' }, /email/],
++    [{ password: 'corta' }, /8 caracteres/],
++    [{ password: 'a'.repeat(73) }, /72/],
++    [{ password: 12345678 }, /8 caracteres/],
++    [{ rol: 'superusuario' }, /rol inválido/],
++  ])('rechaza datos inválidos %j con 400 y sin tocar la base de datos', async (cambio, mensaje) => {
++    const { fakeDb, usuarios } = armar();
++    await expect(usuarios.crear({ ...datos, ...cambio })).rejects.toMatchObject({ status: 400, message: expect.stringMatching(mensaje) });
++    expect(fakeDb.query).not.toHaveBeenCalled();
++  });
++});
++
++describe('actualizar', () => {
++  test('exige al menos un dato y valida cada uno', async () => {
++    const { fakeDb, usuarios } = armar();
++    await expect(usuarios.actualizar(1, 2, {})).rejects.toMatchObject({ status: 400 });
++    await expect(usuarios.actualizar(1, 2, { activo: 'no' })).rejects.toMatchObject({ status: 400 });
++    await expect(usuarios.actualizar(1, 2, { rol: 'root' })).rejects.toMatchObject({ status: 400 });
++    await expect(usuarios.actualizar(1, 'abc', { nombre: 'X' })).rejects.toMatchObject({ status: 400 });
++    expect(fakeDb.query).not.toHaveBeenCalled();
++  });
++
++  test('usuario inexistente: 404', async () => {
++    const { fakeDb, usuarios } = armar();
++    fakeDb.query.mockResolvedValueOnce({ rows: [] });
++    await expect(usuarios.actualizar(1, 99, { nombre: 'X' })).rejects.toMatchObject({ status: 404 });
++  });
++
++  test('cambia solo lo indicado y conserva el resto', async () => {
++    const { fakeDb, usuarios } = armar();
++    fakeDb.query
++      .mockResolvedValueOnce({ rows: [recepcion] })
++      .mockResolvedValueOnce({ rows: [{ ...recepcion, nombre: 'Ana María' }] });
++    const r = await usuarios.actualizar(1, 2, { nombre: 'Ana María' });
++    expect(fakeDb.query.mock.calls[1][1]).toEqual(['Ana María', 'recepcionista', true, 2]);
++    expect(r.nombre).toBe('Ana María');
++  });
++
++  test('desactivar a una recepcionista no consulta administradores suplentes', async () => {
++    const { fakeDb, usuarios } = armar();
++    fakeDb.query
++      .mockResolvedValueOnce({ rows: [recepcion] })
++      .mockResolvedValueOnce({ rows: [{ ...recepcion, activo: false }] });
++    await usuarios.actualizar(1, 2, { activo: false });
++    expect(fakeDb.query).toHaveBeenCalledTimes(2);
++  });
++
++  test('nadie puede desactivarse a sí mismo ni quitarse el rol de administrador', async () => {
++    const { fakeDb, usuarios } = armar();
++    fakeDb.query.mockResolvedValue({ rows: [admin] });
++    await expect(usuarios.actualizar(1, 1, { activo: false })).rejects.toMatchObject({ status: 409, message: /propia cuenta/ });
++    await expect(usuarios.actualizar(1, 1, { rol: 'recepcionista' })).rejects.toMatchObject({ status: 409, message: /propio rol/ });
++  });
++
++  test('no deja el sistema sin administradores activos', async () => {
++    const { fakeDb, usuarios } = armar();
++    // El actor es un administrador con token aún vigente (id 9) y el objetivo es el único administrador activo (id 1)
++    fakeDb.query
++      .mockResolvedValueOnce({ rows: [admin] })
++      .mockResolvedValueOnce({ rows: [{ n: 0 }] });
++    await expect(usuarios.actualizar(9, 1, { activo: false })).rejects.toMatchObject({ status: 409, message: /al menos un administrador/ });
++    expect(fakeDb.query).toHaveBeenCalledTimes(2); // nunca llegó al UPDATE
++  });
++
++  test('sí permite quitar el rol de administrador si queda otro activo', async () => {
++    const { fakeDb, usuarios } = armar();
++    fakeDb.query
++      .mockResolvedValueOnce({ rows: [admin] })
++      .mockResolvedValueOnce({ rows: [{ n: 1 }] })
++      .mockResolvedValueOnce({ rows: [{ ...admin, rol: 'recepcionista' }] });
++    const r = await usuarios.actualizar(9, 1, { rol: 'recepcionista' });
++    expect(r.rol).toBe('recepcionista');
++  });
++});
++
++describe('restablecerPassword', () => {
++  test('guarda el hash de la nueva contraseña', async () => {
++    const { fakeDb, usuarios } = armar();
++    fakeDb.query.mockResolvedValueOnce({ rowCount: 1 });
++    await usuarios.restablecerPassword(2, 'NuevaClave123');
++    const [, params] = fakeDb.query.mock.calls[0];
++    expect(await bcrypt.compare('NuevaClave123', params[0])).toBe(true);
++    expect(params[1]).toBe(2);
++  });
++
++  test('contraseña inválida: 400 sin tocar la base; usuario inexistente: 404', async () => {
++    const { fakeDb, usuarios } = armar();
++    await expect(usuarios.restablecerPassword(2, 'corta')).rejects.toMatchObject({ status: 400 });
++    expect(fakeDb.query).not.toHaveBeenCalled();
++    fakeDb.query.mockResolvedValueOnce({ rowCount: 0 });
++    await expect(usuarios.restablecerPassword(99, 'NuevaClave123')).rejects.toMatchObject({ status: 404 });
++  });
++});
++
++describe('rutas HTTP /api/usuarios', () => {
++  beforeEach(() => db.query.mockReset());
++  const auth = (rol) => ({ Authorization: `Bearer ${token(rol)}` });
++
++  test('sin sesión: 401 en las cuatro rutas', async () => {
++    expect((await request(app).get('/api/usuarios')).status).toBe(401);
++    expect((await request(app).post('/api/usuarios').send({})).status).toBe(401);
++    expect((await request(app).patch('/api/usuarios/2').send({})).status).toBe(401);
++    expect((await request(app).put('/api/usuarios/2/password').send({})).status).toBe(401);
++    expect(db.query).not.toHaveBeenCalled();
++  });
++
++  test('una recepcionista recibe 403 en las cuatro rutas', async () => {
++    const h = auth('recepcionista');
++    expect((await request(app).get('/api/usuarios').set(h)).status).toBe(403);
++    expect((await request(app).post('/api/usuarios').set(h).send({})).status).toBe(403);
++    expect((await request(app).patch('/api/usuarios/2').set(h).send({ rol: 'admin' })).status).toBe(403);
++    expect((await request(app).put('/api/usuarios/2/password').set(h).send({ password: 'ClaveSegura1' })).status).toBe(403);
++    expect(db.query).not.toHaveBeenCalled();
++  });
++
++  test('una ruta inexistente sigue respondiendo 404, no 401', async () => {
++    expect((await request(app).get('/api/usuarios/2/otra')).status).toBe(404);
++  });
++
++  test('el administrador lista usuarios', async () => {
++    db.query.mockResolvedValueOnce({ rows: [admin, recepcion] });
++    const res = await request(app).get('/api/usuarios').set(auth('admin'));
++    expect(res.status).toBe(200);
++    expect(res.body).toHaveLength(2);
++    expect(JSON.stringify(res.body)).not.toMatch(/password/);
++  });
++
++  test('crear: 201 y, con un correo repetido, 409 con mensaje claro', async () => {
++    const cuerpo = { nombre: 'Laura', email: 'laura@x.com', password: 'ClaveSegura1', rol: 'recepcionista' };
++    db.query.mockResolvedValueOnce({ rows: [{ id: 5, nombre: 'Laura', email: 'laura@x.com', rol: 'recepcionista', activo: true }] });
++    const ok = await request(app).post('/api/usuarios').set(auth('admin')).send(cuerpo);
++    expect(ok.status).toBe(201);
++    expect(ok.body).not.toHaveProperty('password');
++
++    db.query.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { code: '23505' }));
++    const repetido = await request(app).post('/api/usuarios').set(auth('admin')).send(cuerpo);
++    expect(repetido.status).toBe(409);
++  });
++
++  test('editar: usa el id del token como actor (no puede desactivarse a sí mismo)', async () => {
++    db.query.mockResolvedValueOnce({ rows: [admin] });
++    const res = await request(app).patch('/api/usuarios/1').set({ Authorization: `Bearer ${token('admin', 1)}` }).send({ activo: false });
++    expect(res.status).toBe(409);
++    expect(res.body.error).toMatch(/propia cuenta/);
++  });
++
++  test('restablecer contraseña: 204 sin cuerpo; sin contraseña: 400', async () => {
++    db.query.mockResolvedValueOnce({ rowCount: 1 });
++    const ok = await request(app).put('/api/usuarios/2/password').set(auth('admin')).send({ password: 'ClaveSegura1' });
++    expect(ok.status).toBe(204);
++    expect(ok.text).toBe('');
++
++    const mal = await request(app).put('/api/usuarios/2/password').set(auth('admin')).send({});
++    expect(mal.status).toBe(400);
++  });
++});
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index ac90576..4d0d839 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -8,6 +8,7 @@ import Citas from './pages/Citas';
+ import Inventario from './pages/Inventario';
+ import Clientes from './pages/Clientes';
+ import Reportes from './pages/Reportes';
++import Usuarios from './pages/Usuarios';
+ 
+ export default function App() {
+   return (
+@@ -23,6 +24,7 @@ export default function App() {
+               <Route path="inventario" element={<Inventario />} />
+               <Route path="clientes" element={<Clientes />} />
+               <Route path="reportes" element={<Reportes />} />
++              <Route path="usuarios" element={<Usuarios />} />
+             </Route>
+           </Route>
+           <Route path="*" element={<Navigate to="/" replace />} />
+diff --git a/frontend/src/components/Layout.jsx b/frontend/src/components/Layout.jsx
+index 0beb5cb..8bc0cee 100644
+--- a/frontend/src/components/Layout.jsx
++++ b/frontend/src/components/Layout.jsx
+@@ -9,10 +9,11 @@ const ENLACES = [
+   { a: '/inventario', texto: 'Inventario', conAlertas: true },
+   { a: '/clientes', texto: 'Clientes' },
+   { a: '/reportes', texto: 'Reportes' },
++  { a: '/usuarios', texto: 'Usuarios', soloAdmin: true },
+ ];
+ 
+ export default function Layout() {
+-  const { usuario, salir } = useAuth();
++  const { usuario, salir, esAdmin } = useAuth();
+   const { pathname } = useLocation();
+   const [alertas, setAlertas] = useState(0);
+ 
+@@ -36,7 +37,7 @@ export default function Layout() {
+           <span>Miguel Torres</span>
+         </div>
+         <nav aria-label="Secciones">
+-          {ENLACES.map((e) => (
++          {ENLACES.filter((e) => !e.soloAdmin || esAdmin).map((e) => (
+             <NavLink key={e.a} to={e.a}>
+               {e.texto}
+               {e.conAlertas && alertas > 0 && (
+diff --git a/frontend/src/pages/Usuarios.jsx b/frontend/src/pages/Usuarios.jsx
+new file mode 100644
+index 0000000..7634f16
+--- /dev/null
++++ b/frontend/src/pages/Usuarios.jsx
+@@ -0,0 +1,237 @@
++import { useEffect, useState } from 'react';
++import useCarga from '../hooks/useCarga';
++import Modal from '../components/Modal';
++import { Aviso, Campo, Vacio } from '../components/ui';
++import { useAuth } from '../context/AuthContext';
++import { usuariosService } from '../services/services';
++import { mensajeError } from '../services/api';
++
++const ROLES = [
++  { id: 'recepcionista', texto: 'Recepción' },
++  { id: 'admin', texto: 'Administrador' },
++];
++// created_at es una marca de tiempo (no una columna DATE): se muestra en la hora local del navegador.
++const fechaCreacion = (v) => new Date(v).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' });
++const textoRol = (id) => ROLES.find((r) => r.id === id)?.texto ?? id;
++
++export default function Usuarios() {
++  const { usuario: yo, esAdmin } = useAuth();
++  const { datos, cargando, error, recargar } = useCarga(() => usuariosService.listar(), []);
++  const [creando, setCreando] = useState(false);
++  const [editando, setEditando] = useState(null);
++  const [clave, setClave] = useState(null);
++  const [errorAccion, setErrorAccion] = useState('');
++  const [ocupado, setOcupado] = useState(null); // id del usuario mientras se activa o desactiva
++
++  // La API ya rechaza a quien no es administrador; esto evita mostrar una pantalla que no puede usar.
++  if (!esAdmin) {
++    return (
++      <>
++        <div className="cabecera-pagina"><h1>Usuarios</h1></div>
++        <Aviso tipo="alerta">Solo el administrador puede gestionar usuarios.</Aviso>
++      </>
++    );
++  }
++
++  async function cambiarActivo(u) {
++    setErrorAccion('');
++    setOcupado(u.id);
++    try {
++      await usuariosService.actualizar(u.id, { activo: !u.activo });
++      await recargar();
++    } catch (err) {
++      setErrorAccion(mensajeError(err));
++    } finally {
++      setOcupado(null);
++    }
++  }
++
++  return (
++    <>
++      <div className="cabecera-pagina">
++        <h1>Usuarios</h1>
++        <button className="boton" onClick={() => setCreando(true)}>Nuevo usuario</button>
++      </div>
++
++      {error && <Aviso>{error}</Aviso>}
++      <Aviso onCerrar={() => setErrorAccion('')}>{errorAccion}</Aviso>
++
++      {cargando && !datos && <p className="suave">Cargando usuarios…</p>}
++      {datos && datos.length === 0 && <Vacio titulo="Aún no hay usuarios registrados" />}
++
++      {datos && datos.length > 0 && (
++        <div className="tabla-envoltorio">
++          <table>
++            <thead>
++              <tr>
++                <th>Nombre</th>
++                <th>Correo</th>
++                <th>Rol</th>
++                <th>Estado</th>
++                <th>Creado</th>
++                <th><span className="oculto">Acciones</span></th>
++              </tr>
++            </thead>
++            <tbody>
++              {datos.map((u) => {
++                const esYo = u.id === yo?.id;
++                return (
++                  <tr key={u.id} className={u.activo ? '' : 'usuario-inactivo'}>
++                    <td>{u.nombre}{esYo && <span className="suave"> (tú)</span>}</td>
++                    <td>{u.email}</td>
++                    <td>{textoRol(u.rol)}</td>
++                    <td><span className={u.activo ? 'marca-estado ok' : 'marca-estado'}>{u.activo ? 'Activo' : 'Desactivado'}</span></td>
++                    <td>{fechaCreacion(u.created_at)}</td>
++                    <td className="acciones">
++                      <button className="boton chico secundario" onClick={() => setEditando(u)}>Editar</button>
++                      <button className="boton chico secundario" onClick={() => setClave(u)}>Contraseña</button>
++                      {!esYo && (
++                        <button
++                          className={u.activo ? 'boton chico texto' : 'boton chico secundario'}
++                          disabled={ocupado === u.id}
++                          onClick={() => cambiarActivo(u)}
++                        >
++                          {u.activo ? 'Desactivar' : 'Activar'}
++                        </button>
++                      )}
++                    </td>
++                  </tr>
++                );
++              })}
++            </tbody>
++          </table>
++        </div>
++      )}
++
++      <NuevoUsuario abierto={creando} onCerrar={() => setCreando(false)} onListo={async () => { setCreando(false); await recargar(); }} />
++      <EditarUsuario usuario={editando} esYo={editando?.id === yo?.id} onCerrar={() => setEditando(null)} onListo={async () => { setEditando(null); await recargar(); }} />
++      <RestablecerClave usuario={clave} onCerrar={() => setClave(null)} onListo={() => setClave(null)} />
++    </>
++  );
++}
++
++function NuevoUsuario({ abierto, onCerrar, onListo }) {
++  const vacio = { nombre: '', email: '', password: '', rol: 'recepcionista' };
++  const [form, setForm] = useState(vacio);
++  const [error, setError] = useState('');
++  const [enviando, setEnviando] = useState(false);
++  const set = (c) => (e) => setForm((f) => ({ ...f, [c]: e.target.value }));
++
++  useEffect(() => { if (abierto) { setForm(vacio); setError(''); } }, [abierto]); // eslint-disable-line
++
++  async function enviar(e) {
++    e.preventDefault();
++    setError('');
++    setEnviando(true);
++    try {
++      await usuariosService.crear(form);
++      await onListo();
++    } catch (err) {
++      setError(mensajeError(err));
++    } finally {
++      setEnviando(false);
++    }
++  }
++
++  return (
++    <Modal abierto={abierto} titulo="Nuevo usuario" onCerrar={onCerrar}>
++      <form onSubmit={enviar}>
++        <Aviso>{error}</Aviso>
++        <Campo etiqueta="Nombre"><input value={form.nombre} onChange={set('nombre')} maxLength={120} required /></Campo>
++        <Campo etiqueta="Correo electrónico"><input type="email" value={form.email} onChange={set('email')} maxLength={150} required /></Campo>
++        <Campo etiqueta="Contraseña inicial" ayuda="Mínimo 8 caracteres. Entrégasela a la persona; podrás cambiarla cuando quieras.">
++          <input type="password" autoComplete="new-password" minLength={8} maxLength={72} value={form.password} onChange={set('password')} required />
++        </Campo>
++        <Campo etiqueta="Rol">
++          <select value={form.rol} onChange={set('rol')}>
++            {ROLES.map((r) => <option key={r.id} value={r.id}>{r.texto}</option>)}
++          </select>
++        </Campo>
++        <div className="pie-modal">
++          <button type="button" className="boton secundario" onClick={onCerrar}>Cancelar</button>
++          <button className="boton" disabled={enviando}>{enviando ? 'Guardando…' : 'Crear usuario'}</button>
++        </div>
++      </form>
++    </Modal>
++  );
++}
++
++function EditarUsuario({ usuario, esYo, onCerrar, onListo }) {
++  const [nombre, setNombre] = useState('');
++  const [rol, setRol] = useState('recepcionista');
++  const [error, setError] = useState('');
++  const [enviando, setEnviando] = useState(false);
++
++  useEffect(() => {
++    if (usuario) { setNombre(usuario.nombre); setRol(usuario.rol); setError(''); }
++  }, [usuario]);
++
++  async function enviar(e) {
++    e.preventDefault();
++    setError('');
++    setEnviando(true);
++    try {
++      await usuariosService.actualizar(usuario.id, { nombre, rol });
++      await onListo();
++    } catch (err) {
++      setError(mensajeError(err));
++    } finally {
++      setEnviando(false);
++    }
++  }
++
++  return (
++    <Modal abierto={Boolean(usuario)} titulo={usuario ? `Editar a ${usuario.nombre}` : ''} onCerrar={onCerrar}>
++      <form onSubmit={enviar}>
++        <Aviso>{error}</Aviso>
++        <Campo etiqueta="Nombre"><input value={nombre} onChange={(e) => setNombre(e.target.value)} maxLength={120} required /></Campo>
++        <Campo etiqueta="Rol" ayuda={esYo ? 'No puedes cambiar tu propio rol.' : undefined}>
++          <select value={rol} onChange={(e) => setRol(e.target.value)} disabled={esYo}>
++            {ROLES.map((r) => <option key={r.id} value={r.id}>{r.texto}</option>)}
++          </select>
++        </Campo>
++        <div className="pie-modal">
++          <button type="button" className="boton secundario" onClick={onCerrar}>Cancelar</button>
++          <button className="boton" disabled={enviando}>{enviando ? 'Guardando…' : 'Guardar cambios'}</button>
++        </div>
++      </form>
++    </Modal>
++  );
++}
++
++function RestablecerClave({ usuario, onCerrar, onListo }) {
++  const [password, setPassword] = useState('');
++  const [error, setError] = useState('');
++  const [enviando, setEnviando] = useState(false);
++
++  useEffect(() => { if (usuario) { setPassword(''); setError(''); } }, [usuario]);
++
++  async function enviar(e) {
++    e.preventDefault();
++    setError('');
++    setEnviando(true);
++    try {
++      await usuariosService.restablecerPassword(usuario.id, password);
++      onListo();
++    } catch (err) {
++      setError(mensajeError(err));
++    } finally {
++      setEnviando(false);
++    }
++  }
++
++  return (
++    <Modal abierto={Boolean(usuario)} titulo={usuario ? `Nueva contraseña para ${usuario.nombre}` : ''} onCerrar={onCerrar}>
++      <form onSubmit={enviar}>
++        <Aviso>{error}</Aviso>
++        <Campo etiqueta="Nueva contraseña" ayuda="Mínimo 8 caracteres. La contraseña anterior deja de servir de inmediato.">
++          <input type="password" autoComplete="new-password" minLength={8} maxLength={72} value={password} onChange={(e) => setPassword(e.target.value)} required />
++        </Campo>
++        <div className="pie-modal">
++          <button type="button" className="boton secundario" onClick={onCerrar}>Cancelar</button>
++          <button className="boton" disabled={enviando}>{enviando ? 'Guardando…' : 'Cambiar contraseña'}</button>
++        </div>
++      </form>
++    </Modal>
++  );
++}
+diff --git a/frontend/src/services/services.js b/frontend/src/services/services.js
+index 9b2964a..1d368c3 100644
+--- a/frontend/src/services/services.js
++++ b/frontend/src/services/services.js
+@@ -40,3 +40,10 @@ export const reportesService = {
+   consumoInsumos: (params) => api.get('/reportes/consumo-insumos', { params }).then(datos),
+   citas: (params) => api.get('/reportes/citas', { params }).then(datos),
+ };
++
++export const usuariosService = {
++  listar: () => api.get('/usuarios').then(datos),
++  crear: (d) => api.post('/usuarios', d).then(datos),
++  actualizar: (id, d) => api.patch(`/usuarios/${id}`, d).then(datos),
++  restablecerPassword: (id, password) => api.put(`/usuarios/${id}/password`, { password }).then(datos),
++};
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index 8af51a9..768f6b5 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -178,4 +178,8 @@ td.total { font-weight: 600; }
+   .barras li { grid-template-columns: 125px 1fr 28px; gap: 8px; }
+ }
+ 
++/* ---------- Usuarios ---------- */
++tr.usuario-inactivo td { color: var(--tinta-suave); }
++tr.usuario-inactivo td.acciones { color: inherit; }
++
+ @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
